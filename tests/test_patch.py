@@ -95,3 +95,13 @@ def test_filenames_with_git_separator_text(engine, repo):
     patch = Patch.parse(run(repo, "diff"))
     run(repo, "checkout", "--", ".")
     assert engine.apply(engine.review(repo, patch)).verified
+
+
+@pytest.mark.parametrize(
+    "prefix,message",
+    [(b"\xff\xfe", "UTF-16"), (b"\xfe\xff", "UTF-16"), (b"\xef\xbb\xbf", "byte order mark")],
+)
+def test_windows_editor_encodings_get_a_clear_message(prefix, message):
+    body = b"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+    with pytest.raises(PatchError, match=message):
+        Patch.parse(prefix + body)

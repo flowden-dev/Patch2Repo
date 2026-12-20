@@ -18,9 +18,10 @@ from PySide6.QtWidgets import (
 )
 
 from .diff import Rendered
+from .theme import C
 
-REMOVED_COLOR = "#ee7989"
-ADDED_COLOR = "#4bc599"
+REMOVED_COLOR = C.REMOVED
+ADDED_COLOR = C.ADDED
 OVERVIEW_WIDTH = 22
 
 
@@ -179,6 +180,11 @@ class ChangeOverview(QScrollBar):
         track = self.track_rect()
         if self.data.rows == 0 or track.height() <= 0:
             return
+        # ruler ticks every tenth of the file, like a caliper scale
+        painter.setPen(QColor(C.LINE_STRONG))
+        for step in range(1, 10):
+            y = track.top() + track.height() * step // 10
+            painter.drawLine(track.left(), y, track.left() + (4 if step == 5 else 2), y)
         # cache/deduplicate sub-pixel runs so repaint work is bounded by rail height
         if self._paint_markers is None:
             rects = {
@@ -192,7 +198,7 @@ class ChangeOverview(QScrollBar):
         for rect, kind in self._paint_markers:
             painter.fillRect(rect, QColor(REMOVED_COLOR if kind == "removed" else ADDED_COLOR))
         if self.hasFocus():
-            painter.setPen(QColor("#ab98f5"))
+            painter.setPen(QColor(C.SIGNAL))
             painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
 
     def resizeEvent(self, event):
@@ -283,10 +289,10 @@ class ChangeCountDelegate(QStyledItemDelegate):
         red, green = f"−{removed:,}", f"+{added:,}"
         width = opt.fontMetrics.horizontalAdvance(green)
         right = option.rect.adjusted(4, 0, -6, 0)
-        painter.setPen(QColor(ADDED_COLOR))
+        painter.setPen(QColor(ADDED_COLOR if added else C.FAINT))
         painter.drawText(right, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, green)
         right.adjust(0, 0, -(width + 10), 0)
-        painter.setPen(QColor(REMOVED_COLOR))
+        painter.setPen(QColor(REMOVED_COLOR if removed else C.FAINT))
         painter.drawText(right, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, red)
         painter.restore()
 

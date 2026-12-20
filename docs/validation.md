@@ -1,25 +1,27 @@
 # Validation
 
-This record describes local checks for version **2.0.7** on **2026-11-14**.
+This record describes local checks for version **1.1.0** on **2026-12-20**.
 It does not represent a hosted CI run or native Windows acceptance.
 
 | Check | Result |
 | --- | --- |
-| Environment | Python 3.12.14, Git 2.52.0, PySide6 6.8.3; Linux x86_64 |
-| Regression suite | 191 passed; 3 skipped |
+| Environment | Python 3.13, Git 2.43.0, PySide6 6.8.3; Linux x86_64 |
+| Regression suite | 215 passed; 2 skipped |
 | Ruff lint and formatting | Passed |
-| Source distribution and wheel | Built successfully |
-| Application smoke test | Passed against a disposable Git repository |
-| Screenshot | Generated from the actual Qt application using a synthetic notes utility |
+| Source distribution and wheel | Built; fonts and icons included in the wheel |
+| Application smoke test | Passed from source and from the installed wheel |
+| PyInstaller onedir build | Built and smoke-tested on Linux |
+| README images | Rendered by `scripts/demo.py` from the actual Qt application |
 
-The skipped cases require native Windows registry/shortcut or command-line
-behavior, or Unix-domain sockets unavailable in this execution sandbox.
-They remain enabled in CI where supported.
+The skipped cases need the native Windows registry, Start menu shortcuts and
+`CommandLineToArgvW`. They run in the Windows CI jobs.
 
-The suite covers real Git application, index/history preservation, repository
-selection, local edits, stale reviews, unsafe paths, attributes and encoding,
-binary patches, recovery failures, draft editing, scroll synchronization,
-change navigation, and close-after-apply behavior.
+The suite covers real Git application, index and history preservation, repository
+scanning, local edits, stale reviews, unsafe paths, attributes and encodings, binary
+patches, recovery failures, draft editing, scroll synchronization, change navigation
+across files, review progress, the patch queue, delivery report parsing, commit
+message copying, editor commands, Git discovery, reparse point handling and old
+installation cleanup.
 
-Windows executable, Explorer, and DPI behavior still require the
-[manual Windows acceptance checks](development.md#manual-windows-acceptance).
+Windows executable, Explorer, Visual Studio, DPI and title bar behavior still require
+the [manual Windows acceptance checks](development.md#manual-windows-acceptance).

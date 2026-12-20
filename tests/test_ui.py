@@ -41,7 +41,7 @@ def test_full_review_and_apply_flow(qtbot, tmp_path, repo, patch):
     qtbot.mouseClick(window.apply_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: window._job is None and window._applied, timeout=10000)
     assert not window.apply_button.isEnabled()
-    assert "applied and verified" in window.status_label.text()
+    assert "applied and verified" in window.status_label.text().lower()
     assert b"return 2" in (repo / "hello.cpp").read_bytes()
 
 
@@ -133,4 +133,4 @@ def test_patch_still_opens_when_git_is_missing(qtbot, tmp_path, patch, monkeypat
     qtbot.waitUntil(lambda: widget._job is None and widget.patch is not None, timeout=10000)
     assert widget.patch.data == patch.data
     assert not widget.apply_button.isEnabled()
-    assert "Locate Git" in widget.status_label.text()
+    assert "Git was not found" in widget.status_label.text()

@@ -97,6 +97,20 @@ def _digest_file(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+REPARSE_POINT = 0x400
+NAME_SURROGATE = 0x20000000
+
+
+def _is_link(info: os.stat_result) -> bool:
+    """Symlinks and junctions redirect paths; OneDrive and dedup reparse points do not."""
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    if not getattr(info, "st_file_attributes", 0) & REPARSE_POINT:
+        return False
+    tag = getattr(info, "st_reparse_tag", 0)
+    return not tag or bool(tag & NAME_SURROGATE)
+
+
 def _safe_target(root: Path, relative: str) -> Path:
     target = root.joinpath(*relative.split("/"))
     current = root
@@ -107,7 +121,7 @@ def _safe_target(root: Path, relative: str) -> Path:
             st = current.lstat()
         except FileNotFoundError:
             continue
-        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
+        if _is_link(st):
             raise PatchError(f"Symlink or junction in affected path: {relative}")
         last = i == len(parts) - 1
         if last:
@@ -173,6 +187,37 @@ def snapshot(root: Path, paths: tuple[str, ...]) -> tuple[FileState, ...]:
             raise PatchError(f"File changed while being read: {relative}. Run Check again.")
         result.append(FileState(relative, content, stat.S_IMODE(current.st_mode)))
     return tuple(result)
+
+
+def _line_endings(lines: list[bytes]) -> str:
+    crlf = sum(line.endswith(b"\r") for line in lines)
+    if not lines or crlf not in (0, len(lines)):
+        return "mixed" if lines else ""
+    return "CRLF" if crlf else "LF"
+
+
+def eol_hint(patch: Patch, before: tuple[FileState, ...]) -> str:
+    """Point out the most common cause of a conflict: different line endings."""
+    files = {state.path: state.content for state in before if state.content}
+    for change in patch.files:
+        content = files.get(change.old or "")
+        if not content or change.binary:
+            continue
+        old_lines = [
+            line[1:]
+            for line in change.raw.split(b"\n")
+            if line[:1] in (b" ", b"-") and not line.startswith(b"--- ")
+        ]
+        patch_style = _line_endings(old_lines)
+        lines = content.split(b"\n")
+        file_style = _line_endings(lines[:-1] if content.endswith(b"\n") else lines)
+        styles = {patch_style, file_style}
+        if len(styles) == 2 and "" not in styles and "mixed" not in styles:
+            return (
+                f"Possible cause: the patch uses {patch_style} line endings but {change.old} "
+                f"uses {file_style}. Ask for a patch made from the {file_style} file."
+            )
+    return ""
 
 
 def attribute_paths(paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -359,7 +404,7 @@ class Engine:
     def detect(
         self, folders: list[str], patch: Patch, cancel: threading.Event | None = None
     ) -> tuple[Candidate, ...]:
-        unique = list(dict.fromkeys(path_key(f) for f in folders))[:50]
+        unique = list({path_key(f): f for f in reversed(folders)}.values())[::-1][:50]
         result = []
         with ThreadPoolExecutor(max_workers=4, thread_name_prefix="repo-check") as pool:
             jobs = {pool.submit(self.probe, Path(f), patch): f for f in unique}
@@ -384,7 +429,8 @@ class Engine:
         attributes = self.attributes(repo.root, patch, filters=repo.filter_drivers)
         status, diagnostics = self.checks(repo.root, patch, repo.filter_drivers)
         if status != "ready":
-            raise PatchError(diagnostics)
+            hint = eol_hint(patch, before) if status == "conflict" else ""
+            raise PatchError(diagnostics + (f"\n{hint}" if hint else ""))
         with tempfile.TemporaryDirectory(prefix="patch-to-repo-preview-") as directory:
             sandbox = Path(directory).resolve()
             for file in (*before, *support):

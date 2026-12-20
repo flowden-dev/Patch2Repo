@@ -32,6 +32,22 @@ class Store:
         self.folder = folder or data_directory()
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.database = self.folder / "preferences.sqlite3"
+        self.recovered: Path | None = None
+        try:
+            self._create()
+        except sqlite3.DatabaseError as exc:
+            if isinstance(exc, sqlite3.OperationalError):
+                raise
+            # a damaged file is set aside, never deleted, so it can still be inspected
+            import time
+
+            self.recovered = self.database.with_name(
+                f"preferences.damaged-{time.strftime('%Y%m%d-%H%M%S')}.sqlite3"
+            )
+            self.database.replace(self.recovered)
+            self._create()
+
+    def _create(self) -> None:
         with self.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);

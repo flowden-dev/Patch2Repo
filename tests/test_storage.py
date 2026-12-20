@@ -60,3 +60,13 @@ def test_conflicting_setup_modes_are_rejected_before_any_actions(tmp_path):
     )
     assert result.returncode == 2
     assert not (tmp_path / "never-created").exists()
+
+
+def test_damaged_preferences_are_set_aside(tmp_path):
+    folder = tmp_path / "prefs"
+    folder.mkdir()
+    (folder / "preferences.sqlite3").write_bytes(b"this is not a database" * 100)
+    store = Store(folder)
+    assert store.recovered and store.recovered.read_bytes().startswith(b"this is not")
+    store.remember(tmp_path)
+    assert store.repos() == [str(tmp_path.resolve())]

@@ -12,7 +12,7 @@ from test_ui import make_window, ready
 from patchtorepo.diff import Line, Rendered, render
 from patchtorepo.engine import FileState
 from patchtorepo.overview import ChangeBlock, Marker, OverviewData
-from patchtorepo.theme import STYLE
+from patchtorepo.theme import STYLE, C
 from patchtorepo.widgets import DiffView
 
 
@@ -240,8 +240,8 @@ def test_window_counts_match_patch_and_cached_selection(qtbot, tmp_path, repo, p
         change.removed,
         change.added,
     )
-    assert "#ee7989" in window.summary.text()
-    assert "#4bc599" in window.summary.text()
+    assert C.REMOVED in window.summary.text()
+    assert C.ADDED in window.summary.text()
     original = window.diff.left.overview.data
     window._file_changed(window.files.currentItem(), None)
     assert window.diff.left.overview.data == original
@@ -386,15 +386,15 @@ def test_both_marker_colors_render_and_disappear_when_cleared(qtbot, view):
     colors = {
         image.pixelColor(x, y).name() for y in range(image.height()) for x in range(image.width())
     }
-    assert "#ee7989" in colors
-    assert "#4bc599" in colors
+    assert C.REMOVED in colors
+    assert C.ADDED in colors
     view.clear("No preview")
     image = rail.grab().toImage()
     colors = {
         image.pixelColor(x, y).name() for y in range(image.height()) for x in range(image.width())
     }
-    assert "#ee7989" not in colors
-    assert "#4bc599" not in colors
+    assert C.REMOVED not in colors
+    assert C.ADDED not in colors
 
 
 def test_binary_patch_summary_does_not_claim_zero_text_changes(qtbot, tmp_path, repo):

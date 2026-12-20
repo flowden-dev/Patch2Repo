@@ -6,20 +6,22 @@ import json
 import logging
 import sys
 import tempfile
+import threading
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from PySide6.QtCore import QLockFile, QTimer
-from PySide6.QtGui import QFont
+from PySide6.QtCore import QEvent, QLockFile, QObject, Qt, QTimer
+from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import __version__
-from .integration import install_menu, uninstall_menu
+from .integration import install_menu, prune_installations, uninstall_menu
 from .storage import Store
-from .theme import STYLE
-from .window import MainWindow
+from .theme import C, load_fonts, stylesheet
+
+HANDOFF_SECONDS = 6
 
 
 class Instance:
@@ -31,11 +33,24 @@ class Instance:
         self.server = QLocalServer()
         self.sockets = {}
 
-    def acquire(self, path: str | None) -> bool:
-        if not self.lock.tryLock(0):
+    def _connect(self) -> QLocalSocket | None:
+        # the first instance may still be starting when several patches open at once
+        deadline = time.monotonic() + HANDOFF_SECONDS
+        while True:
             socket = QLocalSocket()
             socket.connectToServer(self.name)
-            if not socket.waitForConnected(2000):
+            if socket.waitForConnected(1000):
+                return socket
+            if time.monotonic() >= deadline or self.lock.tryLock(0):
+                return None
+            time.sleep(0.15)
+
+    def acquire(self, path: str | None) -> bool:
+        if not self.lock.tryLock(0):
+            socket = self._connect()
+            if socket is None:
+                if self.lock.isLocked():
+                    return self._listen()
                 raise OSError(
                     "Patch to Repo is already running but is not responding. Wait for startup and try again."
                 )
@@ -43,17 +58,22 @@ class Instance:
             socket.write(payload)
             socket.flush()
             response = bytearray()
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + 3
             while b"\n" not in response and time.monotonic() < deadline:
                 if not socket.bytesAvailable():
                     socket.waitForReadyRead(max(1, int((deadline - time.monotonic()) * 1000)))
                 response.extend(bytes(socket.readAll()))
                 if len(response) > 16:
                     break
+            if response == b"FULL\n":
+                raise OSError("The open window already has 20 patches queued. Review some first.")
             if response != b"OK\n":
                 raise OSError("The open window did not accept the patch. Try again in that window.")
             socket.disconnectFromServer()
             return False
+        return self._listen()
+
+    def _listen(self) -> bool:
         QLocalServer.removeServer(self.name)
         self.server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         if not self.server.listen(self.name):
@@ -61,7 +81,7 @@ class Instance:
             raise OSError(self.server.errorString())
         return True
 
-    def attach(self, window: MainWindow):
+    def attach(self, window):
         def connected():
             while self.server.hasPendingConnections():
                 socket = self.server.nextPendingConnection()
@@ -112,6 +132,45 @@ class Instance:
         self.server.newConnection.connect(connected)
 
 
+class TitleBars(QObject):
+    """Give every top-level window a dark caption on Windows."""
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Show and watched.isWidgetType() and watched.isWindow():
+            from .desktop import style_title_bar
+
+            style_title_bar(watched, C.PANEL, C.LINE_STRONG, C.TEXT)
+        return False
+
+
+def configure(app: QApplication) -> None:
+    app.setApplicationName("Patch to Repo")
+    app.setApplicationVersion(__version__)
+    app.setStyle("Fusion")
+    ui, mono = load_fonts()
+    font = QFont(ui)
+    font.setPointSizeF(9.5)
+    font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    app.setFont(font)
+    app.setStyleSheet(stylesheet(mono))
+    hints = QGuiApplication.styleHints()
+    if hasattr(hints, "setColorScheme"):
+        hints.setColorScheme(Qt.ColorScheme.Dark)
+    if sys.platform == "win32":
+        app._title_bars = TitleBars(app)
+        app.installEventFilter(app._title_bars)
+
+
+def _prune_later(store: Store) -> None:
+    def work():
+        try:
+            prune_installations(store.folder)
+        except OSError as exc:
+            logging.getLogger("patchtorepo").warning("Old copies were not removed: %s", exc)
+
+    threading.Thread(target=work, name="prune-copies", daemon=True).start()
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Review and apply a Git patch")
     parser.add_argument(
@@ -125,12 +184,11 @@ def main(argv=None) -> int:
         "--smoke-test", action="store_true", help="Open an isolated test window and exit"
     )
     args = parser.parse_args(argv)
+    from .desktop import set_app_id
+
+    set_app_id()
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    app.setApplicationName("Patch to Repo")
-    app.setApplicationVersion(__version__)
-    app.setStyle("Fusion")
-    app.setFont(QFont("Segoe UI" if sys.platform == "win32" else "DejaVu Sans", 10))
-    app.setStyleSheet(STYLE)
+    configure(app)
     test_dir = (
         tempfile.TemporaryDirectory(prefix="patch-to-repo-smoke-") if args.smoke_test else None
     )
@@ -140,7 +198,9 @@ def main(argv=None) -> int:
     try:
         store = Store(Path(test_dir.name) if test_dir else None)
         if args.install_menu:
-            install_menu(store.folder)
+            result = install_menu(store.folder)
+            for warning in result.warnings:
+                print(warning, file=sys.stderr)
             return 0
         if args.uninstall_menu:
             uninstall_menu()
@@ -162,9 +222,12 @@ def main(argv=None) -> int:
         instance = None if test_dir else Instance(store)
         if instance and not instance.acquire(initial):
             return 0
+        from .window import MainWindow
+
         window = MainWindow(store, initial)
         if instance:
             instance.attach(window)
+            _prune_later(store)
 
         def report_exception(kind, value, trace):
             logging.getLogger("patchtorepo").error("Unhandled error", exc_info=(kind, value, trace))
@@ -180,7 +243,7 @@ def main(argv=None) -> int:
             timer = QTimer(window)
 
             def finish_smoke():
-                if window._job is None and window.review and window.diff.rendered.left:
+                if window.idle() and window.review and window.diff.rendered.left:
                     window.close()
 
             QTimer.singleShot(15000, lambda: app.exit(1))

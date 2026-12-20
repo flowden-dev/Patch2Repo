@@ -3,8 +3,9 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from functools import partial
 
-from PySide6.QtCore import QEvent, QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QFont,
     QPainter,
@@ -12,12 +13,14 @@ from PySide6.QtGui import (
     QTextCharFormat,
     QTextCursor,
     QTextFormat,
+    QTextOption,
 )
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
     QSplitter,
+    QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -25,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from .diff import Line, Rendered
 from .overview import ChangeOverview, OverviewData
+from .theme import MONO_FAMILY, C
 
 
 class Highlighter(QSyntaxHighlighter):
@@ -66,6 +70,8 @@ class CodeEditor(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.lines: tuple[Line, ...] = ()
+        self.active = (-1, -1)
+        self.code_family = MONO_FAMILY
         self.setReadOnly(True)
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.setFrameShape(QPlainTextEdit.Shape.NoFrame)
@@ -81,16 +87,29 @@ class CodeEditor(QPlainTextEdit):
         self.set_code_font(11)
         self.update_gutter_width()
 
-    def set_code_font(self, size):
-        font = QFont("Consolas" if __import__("os").name == "nt" else "DejaVu Sans Mono")
+    def set_code_font(self, size, family: str | None = None):
+        if family:
+            self.code_family = family
+        font = QFont(self.code_family)
         font.setStyleHint(QFont.StyleHint.Monospace)
         font.setPointSizeF(size)
         self.setFont(font)
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
         self.update_gutter_width()
 
+    def show_whitespace(self, visible: bool):
+        option = self.document().defaultTextOption()
+        flags = option.flags()
+        if visible:
+            flags |= QTextOption.Flag.ShowTabsAndSpaces
+        else:
+            flags &= ~QTextOption.Flag.ShowTabsAndSpaces
+        option.setFlags(flags)
+        self.document().setDefaultTextOption(option)
+        self.viewport().update()
+
     def gutter_width(self):
-        return 24 + self.fontMetrics().horizontalAdvance("9") * max(3, len(str(len(self.lines))))
+        return 26 + self.fontMetrics().horizontalAdvance("9") * max(3, len(str(len(self.lines))))
 
     def update_gutter_width(self, *_):
         self.setViewportMargins(self.gutter_width(), 0, 0, 0)
@@ -111,44 +130,54 @@ class CodeEditor(QPlainTextEdit):
 
     def paint_gutter(self, event):
         painter = QPainter(self.gutter)
-        painter.fillRect(event.rect(), QColor("#171d28"))
+        painter.fillRect(event.rect(), QColor(C.GUTTER))
+        width = self.gutter.width()
+        painter.fillRect(width - 1, event.rect().top(), 1, event.rect().height(), QColor(C.LINE))
         block = self.firstVisibleBlock()
         top = round(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
+        start, end = self.active
         while block.isValid() and top <= event.rect().bottom():
             height = round(self.blockBoundingRect(block).height())
             row = block.blockNumber()
             if block.isVisible() and top + height >= event.rect().top() and row < len(self.lines):
                 line = self.lines[row]
+                active = start <= row < end
+                if active:
+                    painter.fillRect(0, top, width - 1, height, QColor(C.SIGNAL_SOFT))
                 if line.kind in ("added", "removed"):
-                    painter.fillRect(
-                        0, top, 3, height, QColor("#4bc599" if line.kind == "added" else "#ee7989")
-                    )
-                painter.setPen(QColor("#7f8ca4"))
+                    color = C.ADDED if line.kind == "added" else C.REMOVED
+                    painter.fillRect(0, top, 3, height, QColor(color))
                 if line.number is not None:
+                    painter.setPen(QColor(C.SIGNAL if active else C.FAINT))
                     painter.drawText(
-                        0,
-                        top,
-                        self.gutter.width() - 10,
-                        height,
-                        Qt.AlignmentFlag.AlignRight,
-                        str(line.number),
+                        0, top, width - 10, height, Qt.AlignmentFlag.AlignRight, str(line.number)
                     )
             top += height
             block = block.next()
+
+    def set_active(self, start: int, end: int):
+        if (start, end) != self.active:
+            self.active = (start, end)
+            self.gutter.update()
 
     def set_lines(self, lines: tuple[Line, ...]):
         self.setUpdatesEnabled(False)
         try:
             self.lines = lines
+            self.active = (-1, -1)
             self.setPlainText("\n".join(line.text for line in lines))
             selections = []
-            colors = {"added": "#18382f", "removed": "#3b242e", "gap": "#1b2230"}
+            backgrounds = {
+                "added": QBrush(QColor(C.ADDED_SOFT)),
+                "removed": QBrush(QColor(C.REMOVED_SOFT)),
+                "gap": QBrush(QColor(C.GAP), Qt.BrushStyle.BDiagPattern),
+            }
             for i, line in enumerate(lines):
                 block = self.document().findBlockByNumber(i)
-                if line.kind in colors:
+                if line.kind in backgrounds:
                     selection = QTextEdit.ExtraSelection()
                     selection.cursor = QTextCursor(block)
-                    selection.format.setBackground(QColor(colors[line.kind]))
+                    selection.format.setBackground(backgrounds[line.kind])
                     selection.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
                     selections.append(selection)
                 for start, length in line.emphasis:
@@ -159,7 +188,7 @@ class CodeEditor(QPlainTextEdit):
                         block.position() + start + length, QTextCursor.MoveMode.KeepAnchor
                     )
                     selection.format.setBackground(
-                        QColor("#285c48" if line.kind == "added" else "#713444")
+                        QColor(C.ADDED_STRONG if line.kind == "added" else C.REMOVED_STRONG)
                     )
                     selections.append(selection)
             self.setExtraSelections(selections)
@@ -173,21 +202,31 @@ class CodeEditor(QPlainTextEdit):
         self.setTextCursor(QTextCursor(self.document().findBlockByNumber(row)))
         self.centerCursor()
 
+    def current_line_number(self) -> int | None:
+        """Nearest real line number at the cursor, skipping alignment gaps."""
+        row = self.textCursor().blockNumber()
+        for index in (*range(row, len(self.lines)), *range(row - 1, -1, -1)):
+            if 0 <= index < len(self.lines) and self.lines[index].number is not None:
+                return self.lines[index].number
+        return None
+
 
 class DiffView(QWidget):
+    visited = Signal(int)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        self.old_label = QLabel("  Current working file")
-        self.new_label = QLabel("  After patch")
+        self.old_label = QLabel("Current file")
+        self.new_label = QLabel("After patch")
         self.removed_count = QLabel()
         self.added_count = QLabel()
         self.removed_count.setObjectName("removedCount")
         self.added_count.setObjectName("addedCount")
         self.change_count = QLabel()
-        self.change_count.setObjectName("section")
+        self.change_count.setObjectName("changeCount")
         self.summary = QWidget()
         summary_layout = QHBoxLayout(self.summary)
         summary_layout.setContentsMargins(0, 0, 0, 0)
@@ -196,15 +235,16 @@ class DiffView(QWidget):
             summary_layout.addWidget(label)
         layout.addWidget(self.summary)
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(1)
         self.left, self.right = CodeEditor(), CodeEditor()
         self._search_editor = self.right
         self.left.installEventFilter(self)
         self.right.installEventFilter(self)
         self.left.setAccessibleName("Current file")
         self.right.setAccessibleName("File after applying patch")
-        for editor, label in (
-            (self.left, self.old_label),
-            (self.right, self.new_label),
+        for editor, label, color in (
+            (self.left, self.old_label, C.REMOVED),
+            (self.right, self.new_label, C.ADDED),
         ):
             pane = QWidget()
             column = QVBoxLayout(pane)
@@ -214,7 +254,12 @@ class DiffView(QWidget):
             header = QWidget()
             header.setObjectName("paneHeader")
             row = QHBoxLayout(header)
-            row.setContentsMargins(0, 0, 10, 0)
+            row.setContentsMargins(10, 0, 10, 0)
+            row.setSpacing(0)
+            swatch = QLabel()
+            swatch.setFixedSize(8, 8)
+            swatch.setStyleSheet(f"background: {color}; border-radius: 2px;")
+            row.addWidget(swatch)
             row.addWidget(label, 1)
             column.addWidget(header)
             column.addWidget(editor, 1)
@@ -222,10 +267,29 @@ class DiffView(QWidget):
             editor.overview.setAccessibleName(f"{editor.accessibleName()} change overview")
             editor.overview.row_requested.connect(partial(self._overview_jump, editor))
         splitter.setSizes([600, 600])
-        layout.addWidget(splitter, 1)
+        self.panes = QStackedWidget()
+        self.panes.addWidget(splitter)
+        self.placeholder = QWidget()
+        self.placeholder.setStyleSheet(f"background: {C.CODE};")
+        column = QVBoxLayout(self.placeholder)
+        column.addStretch()
+        self.placeholder_icon = QLabel()
+        self.placeholder_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.placeholder_text = QLabel()
+        self.placeholder_text.setObjectName("dim")
+        self.placeholder_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.placeholder_text.setWordWrap(True)
+        self.placeholder_text.setTextFormat(Qt.TextFormat.PlainText)
+        column.addWidget(self.placeholder_icon)
+        column.addSpacing(6)
+        column.addWidget(self.placeholder_text)
+        column.addStretch()
+        self.panes.addWidget(self.placeholder)
+        layout.addWidget(self.panes, 1)
         self.note = QLabel("Open a patch to review its changes.")
         self.note.setObjectName("diffNote")
         self.note.setWordWrap(True)
+        self.note.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.note)
         self._syncing = False
         for a, b in ((self.left, self.right), (self.right, self.left)):
@@ -234,7 +298,11 @@ class DiffView(QWidget):
                 partial(self._sync, b.horizontalScrollBar())
             )
         self.rendered = Rendered((), (), (), "")
+        self.blocks: tuple[tuple[int, int], ...] = ()
         self.change_index = -1
+
+    def editors(self):
+        return (self.left, self.right)
 
     def _sync(self, target, value):
         # keep Qt's internal scroll/repaint signals; suppress only our feedback loop
@@ -246,12 +314,19 @@ class DiffView(QWidget):
         finally:
             self._syncing = False
 
-    def show_render(self, rendered: Rendered, line_counts: tuple[int, int] | None = None):
+    def show_render(
+        self,
+        rendered: Rendered,
+        line_counts: tuple[int, int] | None = None,
+        start: str = "first",
+    ):
         self.rendered = rendered
         data = OverviewData.from_render(rendered)
+        ends = {block.start: block.end for block in data.blocks}
+        self.blocks = tuple((row, ends.get(row, row + 1)) for row in rendered.changes)
         self.left.set_lines(rendered.left)
         self.right.set_lines(rendered.right)
-        for editor in (self.left, self.right):
+        for editor in self.editors():
             editor.overview.set_data(data)
         if line_counts is None and not rendered.limited and data.rows:
             line_counts = (
@@ -263,14 +338,28 @@ class DiffView(QWidget):
             (self.added_count, "+", line_counts[1] if line_counts else None, "added"),
         ):
             label.setText(f"{sign}{count:,}" if count is not None else "")
+            if label.property("zero") != (count == 0):
+                label.setProperty("zero", count == 0)
+                label.style().unpolish(label)
+                label.style().polish(label)
             label.setToolTip(f"{count:,} lines {word} in this file" if count is not None else "")
             label.setAccessibleName(label.toolTip())
             label.setVisible(count is not None)
         self.note.setText(rendered.note)
+        empty = not rendered.left and not rendered.right
+        if empty:
+            from .icons import pixmap
+
+            self.placeholder_icon.setPixmap(
+                pixmap("columns", "faint", 36, self.devicePixelRatioF())
+            )
+            self.placeholder_text.setText(rendered.note)
+        self.panes.setCurrentIndex(1 if empty else 0)
+        self.note.setVisible(not empty)
         self.change_index = -1
         if rendered.changes:
-            self.change_index = 0
-            self._jump(rendered.changes[0])
+            self.change_index = len(rendered.changes) - 1 if start == "last" else 0
+            self._jump(rendered.changes[self.change_index])
         else:
             self._update_change_count()
 
@@ -289,9 +378,25 @@ class DiffView(QWidget):
             else ""
         )
         self.change_count.setToolTip("Highlighted change blocks in the selected file")
+        index = self.change_index
+        start, end = self.blocks[index] if 0 <= index < len(self.blocks) else (-1, -1)
+        for editor in self.editors():
+            editor.set_active(start, end)
+        if self.change_index >= 0:
+            self.visited.emit(self.change_index)
 
     def clear(self, message: str):
         self.show_render(Rendered((), (), (), message))
+
+    def at_edge(self, direction: int) -> bool:
+        """True when moving further would leave this file's changes."""
+        changes = self.rendered.changes
+        if not changes:
+            return True
+        if self.change_index >= 0:
+            return self.change_index == (len(changes) - 1 if direction > 0 else 0)
+        row = self._search_editor.textCursor().blockNumber()
+        return row >= changes[-1] if direction > 0 else row <= changes[0]
 
     def navigate(self, direction: int):
         if not self.rendered.changes or not direction:
@@ -311,10 +416,10 @@ class DiffView(QWidget):
 
     def _jump(self, row: int):
         # navigating a marker must preserve the user's horizontal position
-        positions = [editor.horizontalScrollBar().value() for editor in (self.left, self.right)]
+        positions = [editor.horizontalScrollBar().value() for editor in self.editors()]
         self._syncing = True
         try:
-            for editor, position in zip((self.left, self.right), positions, strict=True):
+            for editor, position in zip(self.editors(), positions, strict=True):
                 editor.goto(row)
                 editor.horizontalScrollBar().setValue(position)
         finally:
@@ -350,3 +455,6 @@ class DiffView(QWidget):
                 self._search_editor = editor
                 return True
         return False
+
+    def focused_editor(self) -> CodeEditor:
+        return self._search_editor

@@ -7,6 +7,7 @@ import pytest
 from PySide6.QtCore import Qt
 from test_ui import make_window, ready
 
+from patchtorepo.components import ROLE_STATUS
 from patchtorepo.engine import snapshot
 from patchtorepo.patch import PatchError
 
@@ -93,12 +94,11 @@ def test_preview_failure_shows_selected_repo_only(qtbot, tmp_path, repo, patch, 
     assert "unrelated-repo" not in window.diagnostics.toPlainText()
     assert str(repo) in window.diagnostics.toPlainText()
     assert "File changed" in window.diagnostics.toPlainText()
-    assert "check failed" in window.repos.currentText()
-    assert "ready" not in window.repos.currentText()
-    assert window.file_title.text() == "Preview could not be built"
+    assert window.repos.currentData(ROLE_STATUS) == "failed"
+    assert window.file_dir.text() == "Preview could not be built"
     assert not window.apply_button.isEnabled()
     monkeypatch.setattr(window.engine, "review", original_review)
     window.check()
     ready(qtbot, window)
-    assert "ready" in window.repos.currentText()
+    assert window.repos.currentData(ROLE_STATUS) == "ready"
     assert window.repos.currentData(Qt.ItemDataRole.ToolTipRole) == "Check passed"

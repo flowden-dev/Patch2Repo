@@ -8,10 +8,10 @@ from dataclasses import dataclass
 
 from pygments import lex
 from pygments.lexers import TextLexer, get_lexer_for_filename
-from pygments.styles import get_style_by_name
 from pygments.util import ClassNotFound
 
 from .engine import FileState
+from .theme import SyntaxStyle
 
 MAX_TEXT_BYTES = 2 * 1024 * 1024
 MAX_LINES = 20000
@@ -103,7 +103,7 @@ def _syntax(text: str, filename: str) -> list[tuple[Span, ...]]:
         lexer = get_lexer_for_filename(filename, stripnl=False, ensurenl=False)
     except ClassNotFound:
         lexer = TextLexer(stripnl=False, ensurenl=False)
-    style = get_style_by_name("monokai")
+    style = SyntaxStyle
     row, column = 0, 0
     for token, value in lex(text, lexer):
         spec = style.style_for_token(token)

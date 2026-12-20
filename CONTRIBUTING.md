@@ -5,7 +5,8 @@ changes focused and document user-visible behavior.
 
 Before a pull request, run Ruff, pytest and the package build. Add a small real
 Git regression fixture for changes to patch application or safety. UI changes
-should include a focused Qt test and visual inspection. Use disposable files;
+should include a focused Qt test and visual inspection; refresh the README images
+with `python scripts/demo.py` when the window looks different. Use disposable files;
 never test against important repositories.
 
 Describe the trigger, resulting behavior and validation. State Windows tests

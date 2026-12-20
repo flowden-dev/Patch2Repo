@@ -42,24 +42,39 @@ def environment() -> dict[str, str]:
     return env
 
 
-def find_git(saved: str = "") -> str:
+def git_candidates(saved: str = "", env=None) -> list[str]:
+    """Git for Windows locations, then PATH, then the copies bundled with other tools."""
+    env = os.environ if env is None else env
     candidates = [saved] if saved else []
     exe = "git.exe" if os.name == "nt" else "git"
     if os.name == "nt":
-        for root in (
-            os.environ.get("ProgramW6432"),
-            os.environ.get("ProgramFiles"),
-            os.environ.get("LOCALAPPDATA"),
-        ):
-            if root:
-                for suffix in ("Git/cmd/git.exe", "Programs/Git/cmd/git.exe"):
-                    candidates.append(str(Path(root) / suffix))
-    for directory in os.get_exec_path():
+        roots = [
+            Path(env[k]) for k in ("ProgramW6432", "ProgramFiles", "LOCALAPPDATA") if env.get(k)
+        ]
+        for root in roots:
+            for suffix in ("Git/cmd/git.exe", "Programs/Git/cmd/git.exe"):
+                candidates.append(str(root / suffix))
+    for directory in os.get_exec_path(env):
         if Path(directory).is_absolute():
             candidate = shutil.which(exe, path=directory)
             if candidate:
                 candidates.append(candidate)
-    for candidate in candidates:
+    if os.name == "nt":
+        for root in roots:
+            # Visual Studio and GitHub Desktop ship their own Git
+            studio = root / "Microsoft Visual Studio"
+            bundled = "Common7/IDE/CommonExtensions/Microsoft/TeamFoundation/Team Explorer/Git/cmd/git.exe"
+            candidates.extend(str(p) for p in sorted(studio.glob(f"*/*/{bundled}"), reverse=True))
+            desktop = root / "GitHubDesktop"
+            candidates.extend(
+                str(p)
+                for p in sorted(desktop.glob("app-*/resources/app/git/cmd/git.exe"), reverse=True)
+            )
+    return candidates
+
+
+def find_git(saved: str = "") -> str:
+    for candidate in git_candidates(saved):
         path = Path(candidate)
         if path.is_absolute() and path.is_file():
             return str(path.resolve())

@@ -17,10 +17,13 @@ Required invariants:
 - Commit related preferences together, close connections promptly, then update the UI
 - Explorer integration is per user and preserves the default file association
 - No network calls during normal application use
+- Report and patch text is data: escape it when shown, never run commands from it
+- Render jobs never block controls; stale results are dropped and jobs finish before close
 
 Run `python -m ruff check .`, `python -m ruff format --check .`, and
 `python -m pytest -q`. Use `QT_QPA_PLATFORM=offscreen` on headless systems.
-Build with `python -m build`. Windows integration must be tested on Windows;
+After visible UI changes, refresh the README images with `python scripts/demo.py`.
+Keep colors in `theme.C` and icons in `icons.py`. Build with `python -m build`. Windows integration must be tested on Windows;
 never claim Linux mocks prove Explorer behavior. Update docs for changed limits
 or safety semantics. Pin CI actions to complete commit IDs. No automatic
 commits or publishing. Only ChatGPT and Claude agent instruction files belong

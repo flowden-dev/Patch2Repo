@@ -1,0 +1,347 @@
+"""Settings, About and keyboard shortcut dialogs."""
+
+from __future__ import annotations
+
+import platform
+import sys
+from pathlib import Path
+
+from PySide6 import __version__ as pyside_version
+from PySide6.QtCore import QSize, Qt, QUrl, qVersion
+from PySide6.QtGui import QDesktopServices, QFont
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFontComboBox,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import __version__, icons
+from .components import app_pixmap, icon_label, rule
+from .desktop import PRESETS, resolve_editor
+from .theme import MONO_FAMILY, C
+
+REPOSITORY_URL = "https://github.com/flowden-dev/PatchToRepo"
+
+
+def _heading(text: str, icon_name: str) -> QWidget:
+    widget = QWidget()
+    row = QHBoxLayout(widget)
+    row.setContentsMargins(0, 6, 0, 0)
+    row.setSpacing(8)
+    row.addWidget(icon_label(icon_name, "signal", 16))
+    label = QLabel(text)
+    label.setObjectName("cardTitle")
+    row.addWidget(label)
+    row.addStretch()
+    return widget
+
+
+def _wordmark(size: float = 13) -> QLabel:
+    label = QLabel(
+        f'<span style="color:{C.TEXT}">patch</span>'
+        f'<span style="color:{C.SIGNAL}">→</span>'
+        f'<span style="color:{C.TEXT}">repo</span>'
+    )
+    label.setObjectName("wordmark")
+    if size != 13:
+        label.setStyleSheet(f"font-size: {size}pt;")
+    return label
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        store = window.store
+        self.setWindowTitle("Settings")
+        self.setMinimumWidth(640)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(10)
+
+        layout.addWidget(_heading("Git", "branch"))
+        git_row = QHBoxLayout()
+        current = window.engine.git.executable if window.engine else ""
+        self.git_path = QLineEdit(store.get("git", current) or current)
+        self.git_path.setPlaceholderText("Found automatically when empty")
+        browse = QPushButton(icons.icon("folder"), " Browse…")
+        browse.clicked.connect(self._choose_git)
+        git_row.addWidget(self.git_path, 1)
+        git_row.addWidget(browse)
+        layout.addLayout(git_row)
+        version = window.git_version or "Git was not found."
+        self.git_note = QLabel(version)
+        self.git_note.setObjectName("faint")
+        layout.addWidget(self.git_note)
+
+        layout.addWidget(_heading("Review", "columns"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+        self.code_font = QFontComboBox()
+        self.code_font.setFontFilters(QFontComboBox.FontFilter.MonospacedFonts)
+        self.code_font.setCurrentFont(QFont(store.get("code_font", MONO_FAMILY) or MONO_FAMILY))
+        self.font_size = QSpinBox()
+        self.font_size.setRange(8, 22)
+        self.font_size.setValue(store.get("font_size", 11))
+        self.font_size.setSuffix(" pt")
+        grid.addWidget(QLabel("Code font"), 0, 0)
+        grid.addWidget(self.code_font, 0, 1)
+        grid.addWidget(self.font_size, 0, 2)
+        grid.setColumnStretch(1, 1)
+        layout.addLayout(grid)
+        self.copy_commit = QCheckBox("Copy the commit message to the clipboard after applying")
+        self.copy_commit.setChecked(store.get("copy_commit_on_apply", True) is True)
+        layout.addWidget(self.copy_commit)
+
+        layout.addWidget(_heading("Editor", "code"))
+        editor_row = QHBoxLayout()
+        self.editor = QComboBox()
+        for key, label in PRESETS:
+            self.editor.addItem(label, key)
+        self.editor.setCurrentIndex(max(0, self.editor.findData(store.get("editor", "auto"))))
+        self.editor_command = QLineEdit(store.get("editor_command", ""))
+        self.editor_command.setPlaceholderText('"C:\\Tools\\editor.exe" --line {line} "{file}"')
+        self.editor_command.setObjectName("search")
+        editor_row.addWidget(QLabel("Open files with"))
+        editor_row.addWidget(self.editor, 1)
+        layout.addLayout(editor_row)
+        layout.addWidget(self.editor_command)
+        self.editor_note = QLabel()
+        self.editor_note.setObjectName("faint")
+        layout.addWidget(self.editor_note)
+        self.editor.currentIndexChanged.connect(self._editor_changed)
+        self.editor_command.textChanged.connect(self._editor_changed)
+        self._editor_changed()
+
+        self.repo_heading = _heading("Saved repositories", "repo")
+        layout.addWidget(self.repo_heading)
+        self.repo_list = QListWidget()
+        self.repo_list.setMinimumHeight(110)
+        self.repo_list.setIconSize(QSize(14, 14))
+        self.repo_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        layout.addWidget(self.repo_list)
+        repo_buttons = QHBoxLayout()
+        self.forget = QPushButton(icons.icon("trash"), " Forget selected")
+        self.forget.clicked.connect(self._forget_selected)
+        self.forget_missing = QPushButton(icons.icon("x-circle"), " Forget missing folders")
+        self.forget_missing.clicked.connect(self._forget_missing)
+        repo_buttons.addWidget(self.forget)
+        repo_buttons.addWidget(self.forget_missing)
+        repo_buttons.addStretch()
+        layout.addLayout(repo_buttons)
+        self._fill_repos()
+
+        layout.addWidget(_heading("Explorer context menu", "plug"))
+        state, detail = window.integration_state()
+        self.integration_note = QLabel(detail)
+        self.integration_note.setObjectName("dim")
+        self.integration_note.setWordWrap(True)
+        layout.addWidget(self.integration_note)
+        integration = QHBoxLayout()
+        self.install = QPushButton(icons.icon("plug", "signal"), " Install / repair menu")
+        self.remove = QPushButton(icons.icon("unplug"), " Remove menu")
+        self.install.clicked.connect(lambda: window._integration(True, self))
+        self.remove.clicked.connect(lambda: window._integration(False, self))
+        for button in (self.install, self.remove):
+            button.setEnabled(sys.platform == "win32")
+            integration.addWidget(button)
+        integration.addStretch()
+        layout.addLayout(integration)
+
+        layout.addSpacing(4)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _choose_git(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Locate Git", "", "Git (git.exe git);;All files (*)"
+        )
+        if path:
+            self.git_path.setText(path)
+
+    def _editor_changed(self, *_):
+        key = self.editor.currentData()
+        self.editor_command.setVisible(key == "custom")
+        try:
+            editor = resolve_editor(key, self.editor_command.text())
+        except ValueError as exc:
+            self.editor_note.setText(str(exc))
+            return
+        if editor:
+            self.editor_note.setText(f"Uses {editor.label}: {editor.executable}")
+        elif key == "custom":
+            self.editor_note.setText(
+                "Enter a command. {file} and {line} are replaced when opening."
+            )
+        else:
+            self.editor_note.setText("Not found on this computer.")
+
+    def _fill_repos(self):
+        self.repo_list.clear()
+        repos = self.window.store.repos()
+        for path in repos:
+            exists = Path(path).is_dir()
+            item = QListWidgetItem(
+                icons.icon("repo" if exists else "x-circle", "dim" if exists else "error"), path
+            )
+            item.setData(Qt.ItemDataRole.UserRole, path)
+            item.setToolTip(path if exists else f"{path}\nThis folder no longer exists.")
+            if not exists:
+                item.setForeground(Qt.GlobalColor.gray)
+            self.repo_list.addItem(item)
+        heading = self.repo_heading.findChild(QLabel, "cardTitle")
+        heading.setText(f"Saved repositories  ({len(repos)})")
+        self.forget.setEnabled(bool(repos))
+        self.forget_missing.setEnabled(any(not Path(p).is_dir() for p in repos))
+
+    def _forget_selected(self):
+        paths = [item.data(Qt.ItemDataRole.UserRole) for item in self.repo_list.selectedItems()]
+        if paths and self.window._forget_repos(paths):
+            self._fill_repos()
+
+    def _forget_missing(self):
+        paths = [p for p in self.window.store.repos() if not Path(p).is_dir()]
+        if paths and self.window._forget_repos(paths):
+            self._fill_repos()
+
+    def values(self) -> dict:
+        return {
+            "git": self.git_path.text().strip(),
+            "font_size": self.font_size.value(),
+            "code_font": self.code_font.currentFont().family(),
+            "copy_commit_on_apply": self.copy_commit.isChecked(),
+            "editor": self.editor.currentData(),
+            "editor_command": self.editor_command.text().strip(),
+        }
+
+
+class AboutDialog(QDialog):
+    def __init__(self, window):
+        super().__init__(window)
+        self.setWindowTitle("About Patch to Repo")
+        self.setFixedWidth(460)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 18)
+        layout.setSpacing(10)
+        top = QHBoxLayout()
+        top.setSpacing(16)
+        logo = QLabel()
+        logo.setPixmap(app_pixmap(72, self.devicePixelRatioF()))
+        top.addWidget(logo, 0, Qt.AlignmentFlag.AlignTop)
+        head = QVBoxLayout()
+        head.setSpacing(4)
+        head.addWidget(_wordmark(16))
+        version = QLabel(f"Version {__version__}")
+        version.setObjectName("dim")
+        head.addWidget(version)
+        blurb = QLabel(
+            "Review a Git patch against your real working files, then apply it "
+            "without staging or committing anything."
+        )
+        blurb.setWordWrap(True)
+        head.addWidget(blurb)
+        top.addLayout(head, 1)
+        layout.addLayout(top)
+        layout.addWidget(rule())
+        facts = QGridLayout()
+        facts.setHorizontalSpacing(14)
+        facts.setVerticalSpacing(5)
+        rows = (
+            ("Git", window.git_version or "not found"),
+            ("Qt", f"{qVersion()}  (PySide6 {pyside_version})"),
+            ("Python", f"{platform.python_version()}  {platform.machine() or ''}".strip()),
+            ("Data", str(window.store.folder)),
+        )
+        for i, (name, value) in enumerate(rows):
+            key = QLabel(name)
+            key.setObjectName("faint")
+            text = QLabel(value)
+            text.setObjectName("mono")
+            text.setWordWrap(True)
+            text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            facts.addWidget(key, i, 0, Qt.AlignmentFlag.AlignTop)
+            facts.addWidget(text, i, 1)
+        facts.setColumnStretch(1, 1)
+        layout.addLayout(facts)
+        layout.addWidget(rule())
+        credit = QLabel("Made by flowden. MIT license.")
+        credit.setObjectName("faint")
+        layout.addWidget(credit)
+        buttons = QHBoxLayout()
+        source = QPushButton(icons.icon("external"), " Source code")
+        source.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(REPOSITORY_URL)))
+        data = QPushButton(icons.icon("folder"), " Data folder")
+        data.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(window.store.folder)))
+        )
+        close = QPushButton("Close")
+        close.setDefault(True)
+        close.clicked.connect(self.accept)
+        buttons.addWidget(source)
+        buttons.addWidget(data)
+        buttons.addStretch()
+        buttons.addWidget(close)
+        layout.addLayout(buttons)
+
+
+class ShortcutsDialog(QDialog):
+    def __init__(self, parent, groups: list[tuple[str, list[tuple[str, str]]]]):
+        super().__init__(parent)
+        self.setWindowTitle("Keyboard shortcuts")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 18, 22, 16)
+        columns = QHBoxLayout()
+        columns.setSpacing(28)
+        half = (len(groups) + 1) // 2
+        for part in (groups[:half], groups[half:]):
+            column = QVBoxLayout()
+            column.setSpacing(6)
+            for title, keys in part:
+                heading = QLabel(title)
+                heading.setObjectName("cardTitle")
+                column.addWidget(heading)
+                grid = QGridLayout()
+                grid.setHorizontalSpacing(12)
+                grid.setVerticalSpacing(5)
+                for row, (key, text) in enumerate(keys):
+                    caps = QHBoxLayout()
+                    caps.setSpacing(3)
+                    for part_key in key.split(" / "):
+                        cap = QLabel(part_key)
+                        cap.setObjectName("keycap")
+                        caps.addWidget(cap)
+                    caps.addStretch()
+                    holder = QWidget()
+                    holder.setLayout(caps)
+                    caps.setContentsMargins(0, 0, 0, 0)
+                    grid.addWidget(holder, row, 0)
+                    label = QLabel(text)
+                    label.setObjectName("dim")
+                    grid.addWidget(label, row, 1)
+                grid.setColumnStretch(1, 1)
+                column.addLayout(grid)
+                column.addSpacing(10)
+            column.addStretch()
+            columns.addLayout(column)
+        layout.addLayout(columns)
+        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        close.rejected.connect(self.reject)
+        layout.addWidget(close)

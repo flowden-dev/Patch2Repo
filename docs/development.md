@@ -40,9 +40,15 @@ registry paths and temporary Start menu shortcut locations, never production
 keys or shortcuts. The single-instance process test is skipped only when a
 host's sandbox forbids Unix-domain sockets.
 
-`python scripts/demo.py` renders `docs/screenshot.png` from synthetic disposable
-files. It never opens the user's repository. It is a screenshot of the actual Qt
-application; the displayed repository path is a demonstration label.
+`python scripts/demo.py` renders the README images in `docs/images` at 2x scale from
+synthetic disposable repositories. It never opens a real repository. The images show
+the actual Qt application; the displayed `C:\dev\…` paths are demonstration labels.
+
+`python scripts/render_icons.py` rebuilds `app.ico` and `app.png` from `app.svg`
+(48 px and up) and `app-small.svg` (16 to 32 px). The UI icons are SVG paths in
+`icons.py`, tinted per state at paint time. The bundled fonts are Inter for the
+interface and JetBrains Mono NL for code; the NL variant has no ligatures, so `!=`,
+`->` and `==` stay visible exactly as written.
 
 ## Build a desktop application
 
@@ -74,16 +80,20 @@ are required for the application itself.
 
 Before announcing a Windows release, check on Windows 10 x64:
 
-1. Install with a normal user account; launch from Explorer and the Start menu
+1. Install with a normal user account; launch from Explorer and the Start menu; check the dark title bar and taskbar icon
 2. Open `.patch`, `.diff` and a Git-format `.mpatch` in paths with spaces/non-ASCII text
 3. Import AutoIt history and use both a unique match and multiple matching clones
 4. Review text, binary, add/delete/rename changes; test 100%, 150% and 200% DPI
 5. Apply to a disposable repository and verify unchanged index/history
 6. Modify a reviewed file externally, then confirm Apply refuses the stale review
-7. Open another patch while busy; confirm it is queued without replacing the active one
+7. Open another patch while busy; confirm it is queued without replacing the active one.
+   Select three numbered patches in Explorer and open them together; confirm they queue in order
 8. Reinstall from a different folder; move the downloaded source and verify the menu still works
 9. Remove integration; check default associations, unrelated shortcuts and repositories remain intact
 10. Build and smoke-test the EXE; open it interactively and inspect syntax highlighting
+11. Review a repository inside a OneDrive folder; confirm ordinary files are not reported as links
+12. On a machine with only Visual Studio's Git, confirm Git is found and Settings shows its version
+13. Open in editor with Auto, Visual Studio and VS Code; run `Uninstall-Windows.cmd` with the app open and closed
 
 Linux engine/UI checks do not prove Explorer, PowerShell shortcut creation,
 Windows file locking, Windows filesystem semantics or DPI behavior.

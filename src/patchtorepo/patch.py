@@ -156,6 +156,16 @@ class Patch:
     def parse(cls, data: bytes, name: str = "Untitled.patch") -> Patch:
         if not data or len(data) > MAX_PATCH_BYTES:
             raise PatchError("Choose a nonempty patch of at most 32 MiB.")
+        if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            raise PatchError(
+                "This patch is saved as UTF-16, which Git cannot apply. Save it as UTF-8. "
+                "PowerShell's > redirection creates UTF-16 files."
+            )
+        if data.startswith(b"\xef\xbb\xbf"):
+            raise PatchError(
+                "This patch starts with a byte order mark, which hides its first file header "
+                "from Git. Save it as UTF-8 without BOM."
+            )
         if b"\x00" in data:
             raise PatchError("This is not a text/Git binary patch (contains NUL bytes).")
         if re.search(rb"(?m)^diff --(?:cc|combined) ", data):

@@ -1,13 +1,15 @@
 # Third-party notices
 
-The Patch to Repo application source and original document/check artwork use the
-project's MIT license. The small checkbox and chevron SVGs also use that license.
+The Patch to Repo application source, the app icon and the interface icons are
+original work under the project's MIT license.
 
 | Component | Use | Upstream license / source |
 | --- | --- | --- |
 | Python | Interpreter, bundled by PyInstaller builds | PSF license; https://www.python.org/psf/license/ |
 | Qt / PySide6 / Shiboken6 | Desktop UI and bindings | LGPLv3/GPLv3 or commercial terms as specified upstream; https://doc.qt.io/qtforpython-6/licenses.html |
 | Pygments | Syntax highlighting | BSD 2-Clause; https://pygments.org/ |
+| Inter 4.1 | Bundled interface font | SIL Open Font License 1.1; `licenses/OFL-Inter.txt`; https://github.com/rsms/inter |
+| JetBrains Mono NL 2.304 | Bundled code font | SIL Open Font License 1.1; `licenses/OFL-JetBrainsMono.txt`; https://github.com/JetBrains/JetBrainsMono |
 | PyInstaller | Build tool and frozen-app bootloader | GPLv2+ with distribution exception; https://pyinstaller.org/en/stable/license.html |
 | Git / Git for Windows | External patch engine, not bundled | GPLv2; https://git-scm.com/ and https://gitforwindows.org/ |
 | pytest / pytest-qt / Ruff / build | Development tools, not runtime components | Their upstream licenses; see installed package metadata |

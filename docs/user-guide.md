@@ -1,172 +1,88 @@
 # User guide
 
-## Open and select
+## Open a patch
 
-Use Explorer's **Review and apply patch…**, drag one local file onto the window,
-or press **Ctrl+O**. Opening a patch never applies it. A second Explorer request
-is queued behind the active review; use **Open next** when ready.
+- Right-click a `.patch`, `.diff` or `.mpatch` file in Explorer and choose **Review and apply patch**.
+- Drop a file onto the window, or press <kbd>Ctrl</kbd>+<kbd>O</kbd>.
 
-Click **Add…** and choose a repository folder. Subfolders are resolved to the Git
-working-tree root. Repositories are retained between launches. On first launch,
-the previous AutoIt tool's `RecentRepos` and `GitExe` settings are imported from
-`HKCU\Software\PatchToRepo` without deleting those registry values.
+Opening a patch never applies it. Patches that arrive while you are reviewing wait in a queue, sorted by name so numbered patches (`01-…`, `02-…`) come in order. The amber **Next** button in the header shows how many are waiting; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> opens the next one. You can select several patches in Explorer and open them together. Once the current patch is applied, the next patch you open replaces it directly.
 
-**Find match** runs real Git checks against saved repositories, at most four at
-once. A unique successful candidate is preselected. A patch that only adds new
-files may fit several repositories; choose the intended one. Filenames and
-existing paths cannot prove which repository a patch belongs to.
+## Pick the repository
+
+Add each repository once with **Add**. Subfolders resolve to the repository root. When a patch opens, every saved repository is checked with Git, four at a time, and the row of squares next to the selector shows the result:
+
+| Square | Meaning |
+| --- | --- |
+| Green | The patch fits |
+| Red | The patch does not fit these files |
+| Amber | The patch is already applied, or it applies in both directions |
+| Outline | The repository could not be checked, for example because the folder is gone |
+
+A single fit is selected and checked automatically. When several repositories fit, the selector gets an amber border and you pick one. Hover a square for details, or click it to select that repository. **Scan** (<kbd>F6</kbd>) repeats the search and **Check** (<kbd>F5</kbd>) rebuilds the preview for the selected repository.
 
 ## Review
 
-The left pane is the current working file; the right pane is the result of
-applying the patch in a temporary directory. Uncommitted changes in affected
-files are included. Red marks removed lines, green marks added lines, stronger
-shading marks changed characters. Blank alignment rows have no line number.
+The left pane is your current file, including uncommitted edits. The right pane is the result of applying the patch in a temporary folder that uses your repository's Git settings, so line endings and encodings match what Apply will write. Removed lines are red, added lines are green, and the exact characters that changed are brighter. Hatched rows are alignment gaps and have no line number.
 
-- Select files on the left; filter by any part of their path
-- **F8 / Shift+F8** moves between change blocks in the selected file
-- **Ctrl+F**, enter a search term, then **Enter** searches the last focused code pane
-  and wraps; if absent there, it searches the other pane, including deleted code
-- Horizontal and vertical scrolling are linked; lines deliberately do not wrap
-- Each vertical scrollbar includes markers showing changes throughout the file
-- Click a colored marker to jump both panes to that block; hover for its line counts
-- Drag the thumb to scroll normally; its left edge stays clear of clickable markers
-- Click or drag the track outside the thumb to move directly through the file
-- With a map focused, **Up/Down** selects changes and **Home/End** goes to the file ends
-- Change code size in **Settings**; display encoding is selectable above the panes
-- Use **Patch source** for the original unified patch and **Diagnostics** for Git's output
+Each pane's scrollbar doubles as a map of the whole file: red marks on the left lane, green on the right, ticks at every tenth of the file. Click a mark to jump there, or drag the thumb by its left edge.
 
-Each map has a red lane for removed lines and a green lane for added lines.
-The scrollbar thumb shows the currently visible portion. Both maps use aligned
-comparison rows, including blank alignment gaps, so the positions match across
-the two panes. Tiny changes retain a visible minimum marker height. When several
-changes overlap at one screen pixel, use **F8 / Shift+F8** to visit each one.
+<kbd>F8</kbd> moves to the next change and continues into the next file when the current one is done. <kbd>Shift</kbd>+<kbd>F8</kbd> goes back. The change you are on is highlighted in the line-number gutter.
 
-Red **−7** means seven removed patch lines; green **+80** means eighty added
-patch lines. The comparison toolbar groups the previous/next arrows, current/total
-change blocks, and red/green count badges. Counts also appear in the file list
-and patch summary. Map tooltips count the highlighted before/after
-lines in that block. Counts from the patch can differ from displayed blocks
-when changes only affect line endings or display encoding hides a byte change;
-the metadata note and Patch source remain authoritative for those cases.
+The file list is a checklist. A file is marked reviewed when you have visited each of its changes, or when you click its circle, press <kbd>Space</kbd> in the list or <kbd>Ctrl</kbd>+<kbd>Space</kbd> anywhere. The bar above the list shows progress. Marks are a navigation aid. The **I have reviewed the changes** box (<kbd>Alt</kbd>+<kbd>R</kbd>) is the confirmation Apply needs, and it turns cyan once every file is marked.
 
-Binary changes are labelled **binary**, without invented text-line counts.
-Large/limited previews show **Metadata preview**, keep available patch counts,
-and disable change navigation and location markers.
-The map is also cleared when the preview is invalidated or another file loads.
+Other tools above the comparison:
 
-The number of opened files is a navigation aid, not proof of review. The review
-checkbox is your explicit acknowledgment. You may review the complete raw patch
-instead of opening every file. Binary files and files beyond display limits
-show byte counts and SHA-256 hashes; their contents are not presented as text.
+- **Find in code** (<kbd>Ctrl</kbd>+<kbd>F</kbd>) searches the pane you used last, then the other pane.
+- **Filter files** (<kbd>Ctrl</kbd>+<kbd>P</kbd>) narrows the list; <kbd>Enter</kbd> or <kbd>↓</kbd> opens the first match.
+- The pilcrow button (<kbd>Alt</kbd>+<kbd>W</kbd>) shows spaces and tabs, useful for Python indentation.
+- The encoding menu changes how text is displayed. File and patch bytes are never converted.
+- **Open in editor** (<kbd>Ctrl</kbd>+<kbd>E</kbd>) opens the file at the current line. Before Apply that is the current file; afterwards it is the patched file.
+- **Show in Explorer** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>) selects the file in Explorer.
 
-A new check, repository change or patch edit clears the acknowledgment. Apply
-requires a successful current review. Existing index conflicts, active
-merge/rebase operations and unsafe/unsupported inputs block application.
-Changing repositories while a draft is being edited clears the old comparison.
-Check the edited draft, or discard the edits and run **Check again** before Apply.
+Binary files and files beyond the display limits show their size and SHA-256 hash instead of text. The **Patch** tab shows the raw patch, and **Log** shows Git's output and the scan results.
 
-## Edit a patch draft
+## Notes and commit messages
 
-In **Patch source**, select **Edit draft**. Editing is available for UTF-8 patches
-with LF line endings up to 512 KiB. Other patches remain usable for review and
-application without conversion.
+If the patch sits in a folder with a `__README.html` delivery report that names this patch, the **Notes** tab shows its title, what changed, the to-do list, open issues, checks and the commit message. Required to-do items put a count on the tab. Reports for other patches are ignored. For `git format-patch` emails, the commit message comes from the email itself.
 
-Control and formatting characters that would distort the comparison are shown as
-`⟦U+…⟧` labels. Their original bytes are retained. Such patch sources remain
-read-only when Qt cannot represent them faithfully as editable plain text.
+**Copy commit message** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>) puts it on the clipboard. After a verified apply it is copied automatically; you can turn that off in Settings.
 
-Edit the unified diff and keep hunk line counts valid. Choose **Check edited
-draft** to parse it, repeat repository detection and rebuild the preview. The
-application does not silently repair malformed hunks or normalize repository
-files. The downloaded original stays unchanged. **Discard edits** restores the
-loaded snapshot; **Save copy…** exports the loaded or currently edited bytes.
+## Edit a draft
 
-Saving a copy does not certify that unchecked edits are valid. A later program
-changing the original patch file does not change the already loaded snapshot;
-reopen the file to load new bytes.
+In the **Patch** tab choose **Edit draft** to fix a patch before applying it. Editing works for UTF-8 patches with LF line endings up to 512 KiB. Keep the hunk line counts valid, then choose **Check edited draft**. The patch file on disk is never changed; **Save copy** writes the current bytes to a new file.
 
 ## Apply
 
-Tick **I have reviewed the changes**, then choose **Apply patch** or **Ctrl+Enter**.
-The program repeats validation, compares repository state and file bytes, saves
-a recovery ZIP, applies the same byte string through Git, and verifies the result.
+<kbd>Ctrl</kbd>+<kbd>Enter</kbd> or **Apply patch** repeats every check, compares the repository with the reviewed snapshot, saves a recovery ZIP and applies the same bytes through Git. The working files are then compared with the preview.
 
-The index and commits are not modified. Added files remain untracked; use your
-usual Git client to inspect, stage and commit later. Unrelated local work is
-retained. Git errors and warnings remain available in **Diagnostics**.
+Apply changes working files only. New files stay untracked, nothing is staged, and unrelated local work is kept. When a check fails there is no force option: get a patch made for your current files, or resolve the difference in your editor first.
 
-Previews use the repository's Git line-ending and encoding rules. Both the
-before and after panes describe the actual working-file bytes. Files using
-external filters (including Git LFS) require manual handling and are refused;
-the app does not run those filter commands or download their content.
-
-When a conflict occurs, verify the repository and patch base. Obtain a patch
-for your current source revision or resolve the discrepancy in your editor.
-There is no partial-apply or force button. Textual compatibility does not verify
-that code compiles or behaves correctly.
+**Close after apply** is remembered. The window closes only after a verified apply and stays open on errors or when patches are queued.
 
 ## Recovery copies
 
-Before every write, the app saves a ZIP under
-`%LOCALAPPDATA%\PatchToRepo\backups`. Use **Recovery copies** to open that folder.
+Before every write the app saves a ZIP in `%LOCALAPPDATA%\PatchToRepo\backups`. **Recovery** in the bottom bar opens the folder.
 
-Each ZIP contains:
-
-| Entry | Meaning |
+| Entry | Content |
 | --- | --- |
-| `reviewed.patch` | Exact bytes that were checked and submitted to Git |
-| `manifest.json` | Repository path, per-file before/after hashes, modes and backup mapping |
-| `before/000000.bin`, etc. | Original bytes, including local edits, for existing affected files |
+| `reviewed.patch` | The exact bytes that were checked and applied |
+| `manifest.json` | Repository path, before and after hashes and modes for each file |
+| `before/000000.bin`, … | Original bytes of each existing affected file |
 
-A `before_sha256` of `null` means that path did not exist. An `after_sha256` of
-`null` means the patch deletes that path. The numbered entries avoid unsafe
-archive filenames. Use the manifest to map each entry back to its repository file.
+A `before_sha256` of `null` means the file did not exist; an `after_sha256` of `null` means the patch deletes it. To recover by hand, save any edits made since, compare the current files with the manifest's after hashes, and copy the needed originals back. There is no automatic restore, because it could overwrite newer work. ZIPs stay until you delete them and may contain private source.
 
-For manual recovery, first preserve any edits made since application. Compare
-the current files with the manifest's after hashes, then copy the needed original
-entries back to their named paths. Newly created paths have no original copy;
-remove one only after confirming it contains no later work. Do not blindly reset
-an entire repository. No automatic restoration is offered because it could erase
-later edits.
+## Settings
 
-The bundle proves what was prepared, not that Git completed successfully. A
-failure can occur after a bundle is saved. Disk errors, termination or an
-external editor writing during the final apply require manual inspection.
-Recovery ZIPs are retained until you delete them and may contain private source.
+**Settings** (<kbd>Ctrl</kbd>+<kbd>,</kbd>) covers the Git executable, the code font and size, automatic commit message copying, the editor used by **Open in editor**, saved repositories and the Explorer menu.
+
+Git is found automatically in the Git for Windows folders, on `PATH`, and in Visual Studio or GitHub Desktop. For the editor, **Auto** picks Visual Studio Code, Visual Studio, Notepad++ or Notepad, in that order. A custom command can use `{file}` and `{line}`, for example `"C:\Tools\editor.exe" --line {line} "{file}"`. Batch files are not accepted as editors.
+
+**Forget missing folders** cleans up repositories that were moved or deleted. Forgetting a repository never touches its files.
 
 ## Updating and removing
 
-Close the app, then rerun **Setup-Windows.cmd** from a newer source checkout.
-The stable Python environment and preferences remain in your user profile.
-When using a compiled application, open the new build and use **Settings →
-Install / repair menu**. Versioned application copies avoid overwriting a running
-EXE. Do not reopen the old AutoIt tool: it may reinstall its old Explorer command.
+Close the app and run `Setup-Windows.cmd` again from the newer source. For a standalone build, start the new version and choose **Settings → Install / repair menu**. Older installed copies are cleaned up the next time the app starts.
 
-**Remove menu** removes the owned `.patch`/`.diff`/`.mpatch` verbs and the two
-named Start menu shortcuts. It leaves default file associations untouched.
-For complete removal, close every instance after removing the menu and delete
-`%LOCALAPPDATA%\PatchToRepo` only after keeping any recovery copies you need.
-Older installed application copies can be removed from its `applications` folder
-after installing the new menu and confirming it launches correctly.
+`Uninstall-Windows.cmd` removes the Explorer menu, the Start menu shortcuts, the private Python environment and the installed copies, then asks whether to delete settings and recovery copies too. **Settings → Remove menu** and the **Remove context menu** Start menu shortcut remove only the menu.
 
-Settings are saved together. If saving fails, the previous live settings and
-review remain active and the error stays visible; no success message is shown.
-
-The database is `preferences.sqlite3`. `application.log` rotates at 1 MiB with
-two older files. Linux uses `$XDG_DATA_HOME/patch-to-repo` or
-`~/.local/share/patch-to-repo`; Explorer integration is Windows-only.
-
-## Fast review workflow
-
-The review confirmation is directly beside **Apply patch**. Confirm the review,
-then click Apply (or press Tab, then Space; Ctrl+Enter also applies).
-**Close after apply** sits immediately below the confirmation and remembers
-your choice across launches. Change it here whenever your workflow changes;
-no Settings dialog is needed. It defaults to off.
-
-Automatic closing requires verified success. Errors, verification mismatches
-and queued patches keep the window open. The option is disabled while an
-operation is running. If the preference cannot be saved, its previous value
-is restored and the error is shown. Recovery copies are still saved before
-applying, including when automatic closing is enabled.
+Settings live in `%LOCALAPPDATA%\PatchToRepo\preferences.sqlite3`, and `application.log` in the same folder rotates at 1 MiB. A damaged settings file is renamed and replaced with a fresh one, so the app still starts. On Linux the folder is `$XDG_DATA_HOME/patch-to-repo`. On first start, repositories and the Git path saved by the earlier AutoIt version of Patch to Repo are imported from `HKCU\Software\PatchToRepo`.

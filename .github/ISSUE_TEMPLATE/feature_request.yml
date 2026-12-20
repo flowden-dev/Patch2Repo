@@ -1,0 +1,18 @@
+name: Feature request
+description: Suggest a change to the review or apply workflow
+title: "[Feature] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What slows you down or goes wrong today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What should Patch to Repo do instead? Shortcuts, settings or screenshots help.
+    validations:
+      required: true

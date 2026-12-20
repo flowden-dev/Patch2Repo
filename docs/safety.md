@@ -44,11 +44,19 @@ Affected paths with external Git filters, including LFS, are refused. Known filt
 commands are also disabled during the isolated trial, then the resulting attributes
 are checked to reject filters introduced by the patch itself. Filter driver names
 that collide with Git's `unset`/`unspecified` output are handled conservatively.
+Symlinks and junctions are detected through their reparse tags. OneDrive placeholders,
+deduplicated files and other reparse points that do not redirect paths are treated as
+ordinary files.
 The index is checked for submodule and symlink boundaries even if their working
 directories/files have been removed or replaced. Unrelated indexed submodules
 and symlinks do not prevent patches to ordinary files.
 A multi-commit series touching the same file must be exported as one cumulative
 diff. Binary `files differ` messages without actual patch data are not applicable.
+
+Patches saved as UTF-16 or with a UTF-8 byte order mark are refused with a message
+that names the encoding; PowerShell's `>` redirection and some editors produce them.
+When a check fails because the patch and a file use different line endings, the error
+says so instead of only showing Git's context mismatch.
 
 These are explicit scope limits. Unsupported inputs receive an error; they are
 not skipped, partially applied or silently converted.

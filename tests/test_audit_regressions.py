@@ -261,7 +261,7 @@ def test_render_failure_clears_stale_code_and_apply(qtbot, tmp_path, repo, patch
     monkeypatch.setattr(module, "render", fail)
     window._render_cache.clear()
     window._file_changed(window.files.currentItem(), None)
-    qtbot.waitUntil(lambda: window._job is None, timeout=10000)
+    qtbot.waitUntil(window.idle, timeout=10000)
     assert window.review is None
     assert not window.apply_button.isEnabled()
     assert not window.diff.right.toPlainText()

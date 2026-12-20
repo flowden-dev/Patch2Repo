@@ -33,19 +33,44 @@ the syntax highlighting. The Git engine is independent of the UI.
 | Module | Responsibility |
 | --- | --- |
 | `patch.py` | Immutable patch, strict paths, supported format inventory |
-| `git.py` | Shell-free Git processes, environment, discovery, timeouts |
+| `binary.py` | Bounded validation of Git binary payloads |
+| `git.py` | Git discovery, shell-free processes, environment, timeouts |
 | `engine.py` | Checks, sandbox preview, repository detection, guarded apply |
+| `notes.py` | Delivery report and format-patch commit message parsing |
 | `storage.py` | SQLite preferences/history, legacy import, recovery data |
-| `integration.py` | Per-user Explorer verb, quoting and removal |
+| `integration.py` | Per-user Explorer verb, quoting, removal and old copy cleanup |
+| `desktop.py` | Title bars, Explorer reveal, external editor commands |
 | `diff.py` | Bounded diff alignment and syntax spans |
+| `theme.py`, `icons.py` | Palette, bundled fonts, style sheet, SVG icon engine |
 | `widgets.py` | Code editor, gutters, synchronized diff panes |
 | `overview.py` | Integrated change scrollbars, cached markers and count rendering |
+| `components.py` | Status banner, scan strip, repository picker, file checklist, notes view |
+| `dialogs.py` | Settings, About and keyboard shortcut dialogs |
 | `window.py` | Background jobs, review state, actions and feedback |
 | `app.py` | Arguments, startup, styling and single-instance handoff |
 
+`patch`, `binary`, `git`, `engine`, `notes`, `storage` and `diff` import no Qt widgets.
+
 Preference connections commit or roll back within a scope and close immediately.
 Related settings are committed together; live UI settings change only after the
-transaction succeeds. Failures remain visible in the status banner/diagnostics.
+transaction succeeds. Failures remain visible in the status banner and Log tab.
+
+## Review flow in the window
+
+Operations that touch Git or preferences run one at a time as a `Job` and disable
+the controls that could change their inputs. Rendering a file comparison runs in
+separate render jobs that never block the UI. Each render carries a generation
+number and the review it was built from; results for a stale generation or a
+replaced review are dropped. After a file renders, the next visible file is
+prefetched into the eight-entry cache, so F8 across files is usually instant.
+
+Review progress is per file: a file counts as reviewed when every change block has
+been shown or the user marks it. Progress resets on every check, patch load and
+settings change. It never enables Apply by itself; only the acknowledgment box does.
+
+Notes are read once when a patch file is opened. A `__README.html` next to the
+patch is used only when its embedded report names the patch file. Report text is
+shown as escaped plain text with `code` spans.
 
 ## Safety contract
 
@@ -73,9 +98,8 @@ is attempted because that could overwrite a newer external edit.
 ## Efficiency
 
 Read touched files and their attribute inputs, not entire repositories. Scan at most four saved repos
-at once, move Git and diff work off the UI thread, cache the current file's
-render data, bound patch/file/output sizes, and cap expensive alignment and
-syntax work. File lists and editors remain native Qt controls; no embedded web
+at once, move Git and diff work off the UI thread, cache and prefetch render data,
+bound patch/file/output sizes, and cap expensive alignment and syntax work. File lists and editors remain native Qt controls; no embedded web
 runtime or remote service is required.
 
 Diff scrolling uses a reentrancy guard around synchronization, not signal
@@ -83,7 +107,7 @@ blocking on Qt scrollbars. Qt's own viewport scroll and repaint notifications
 must run for both horizontal and vertical movement. Clamping the shorter pane
 does not feed its value back into the longer pane.
 
-The footer close preference is persisted immediately and rolls back on save
+The close-after-apply preference is persisted immediately and rolls back on save
 failure. Deferred automatic close runs only following verified application
 and checks for pending work/queued patches before closing.
 
