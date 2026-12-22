@@ -43,10 +43,17 @@ def main():
     for name in ("LICENSE", "README.md", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(root / name, folder / name)
     shutil.copytree(root / "licenses", folder / "licenses", dirs_exist_ok=True)
-    for package in ("pygments", "pyinstaller", "shiboken6", "PySide6-Essentials"):
+    for package in (
+        "pygments",
+        "markdown-it-py",
+        "mdurl",
+        "pyinstaller",
+        "shiboken6",
+        "PySide6-Essentials",
+    ):
         metadata = distribution(package)
         for file in metadata.files or []:
-            if any(s in str(file).lower() for s in ("/licenses/", "/copying", "/license.")):
+            if any(s in str(file).lower() for s in ("/licenses/", "/copying", "/license")):
                 source = Path(metadata.locate_file(file))
                 if source.is_file():
                     destination = folder / "licenses" / package / file.name

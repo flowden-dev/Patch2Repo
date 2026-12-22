@@ -8,7 +8,7 @@ import os
 import traceback
 from pathlib import Path, PurePosixPath
 
-from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -60,7 +60,18 @@ from .components import (
 from .desktop import missing_editor_message, open_in_editor, resolve_editor, reveal
 from .diff import display_text, render
 from .edits import edit_blocker, editable
-from .engine import Applied, ApplyError, CommitError, CommitPlan, Committed, Pushed, commit_message
+from .engine import (
+    Applied,
+    ApplyError,
+    CommitError,
+    CommitPlan,
+    Committed,
+    Pushed,
+    commit_message,
+    repository_image,
+)
+from .formatted import FormattedView, decode_images
+from .markdown import compare, is_markdown, preview
 from .overview import ChangeCountDelegate, counts_html
 from .patch import Patch, PatchError
 from .sources import Source, save_patch
@@ -69,6 +80,7 @@ from .theme import C
 from .widgets import DiffView, SourceEditor
 
 TAB_COMPARE, TAB_SOURCE, TAB_NOTES, TAB_COMMIT, TAB_LOG = range(5)
+COMPACT_WIDTH = 1200
 STAGES = ("review", "applied", "committed", "pushed")
 NEXT_LABELS = ("Next change", "Next file", "Next patch", "Back to start")
 
@@ -161,6 +173,7 @@ class ReviewTab(QWidget):
         self._revalidate_wanted = False
         self._last_backup: Path | None = None
         self._editing: tuple[int, object] | None = None
+        self._switching = False
         self._build()
         self.host.apply_view_settings(self)
         self.commit_panel.set_message(self.notes.commit if self.notes else "")
@@ -439,6 +452,18 @@ class ReviewTab(QWidget):
         self.find_text.textChanged.connect(lambda: self._show_missing(False))
         toolbar.addWidget(self.find_text)
         toolbar.addStretch()
+        self.raw_button = self._tool(
+            "markdown",
+            f"Show the raw Markdown text · {keys['raw_text']}",
+            None,
+            "signal",
+            "Raw text",
+            "",
+        )
+        self.raw_button.setCheckable(True)
+        self.raw_button.toggled.connect(self.host.set_raw_markdown)
+        self.raw_button.hide()
+        toolbar.addWidget(self.raw_button)
         self.whitespace_button = self._tool(
             "pilcrow", f"Show spaces and tabs · {keys['whitespace']}", None
         )
@@ -527,7 +552,22 @@ class ReviewTab(QWidget):
         layout.addWidget(bar)
         self.result_editor = SourceEditor()
         self.result_editor.setObjectName("resultEditor")
-        layout.addWidget(self.result_editor, 1)
+        self.edit_preview = FormattedView()
+        self.edit_preview.setAccessibleName("Formatted preview of the edit")
+        self.edit_preview.line_clicked.connect(self._preview_clicked)
+        self.edit_preview.hide()
+        self.edit_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.edit_splitter.setHandleWidth(1)
+        self.edit_splitter.addWidget(self.result_editor)
+        self.edit_splitter.addWidget(self.edit_preview)
+        self.edit_splitter.setSizes([500, 500])
+        layout.addWidget(self.edit_splitter, 1)
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(180)
+        self._preview_timer.timeout.connect(self._update_preview)
+        self.result_editor.textChanged.connect(self._preview_later)
+        self.result_editor.cursorPositionChanged.connect(self._preview_follow)
         escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), page)
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         escape.activated.connect(self.cancel_edit)
@@ -689,11 +729,9 @@ class ReviewTab(QWidget):
             and not self._applied
             and not editing
         )
-        navigable = not busy and bool(self.review) and bool(self.patch)
+        navigable = not busy and not editing and bool(self.review) and bool(self.patch)
         for button in (self.prev_change, self.next_change):
-            button.setEnabled(
-                navigable and (bool(self.diff.rendered.changes) or len(self.patch.files) > 1)
-            )
+            button.setEnabled(navigable and (bool(self.diff.changes) or len(self.patch.files) > 1))
         for control in (self.file_filter, self.files, self.encoding):
             control.setEnabled(not locked)
         for control in (self.add_button, self.repos):
@@ -743,6 +781,7 @@ class ReviewTab(QWidget):
             busy or not self._draft_editable or not self._source_editing or self._applied
         )
         self._update_review_progress()
+        self._update_raw_button()
         self.changed.emit()
 
     def _update_primary(self, locked: bool, ready: bool):
@@ -1477,11 +1516,11 @@ class ReviewTab(QWidget):
             self._set_reviewed(self._current, self._current not in self._reviewed)
 
     def _change_visited(self, change_index: int):
-        if not self.review or self._current < 0:
+        if not self.review or self._current < 0 or self._switching:
             return
         visited = self._visited.setdefault(self._current, set())
         visited.add(change_index)
-        if len(visited) >= len(self.diff.rendered.changes) and self._current not in self._reviewed:
+        if len(visited) >= len(self.diff.changes) and self._current not in self._reviewed:
             self._set_reviewed(self._current, True)
 
     def _show_file_header(self, change, message: str = ""):
@@ -1531,7 +1570,7 @@ class ReviewTab(QWidget):
         review = self.review
         before, after = review.pair(index)
         self.diff.clear("Preparing comparison…")
-        job = Job(lambda: render(before, after, change.path, encoding), self)
+        job = Job(self._comparison(before, after, change.path, encoding), self)
         self._render_jobs.add(job)
         self._active_render = job
 
@@ -1559,6 +1598,64 @@ class ReviewTab(QWidget):
         job.finished.connect(finished)
         job.start()
 
+    def _comparison(self, before, after, path, encoding):
+        """The work that renders one file, with formatted blocks for Markdown."""
+        if not is_markdown(path):
+            return lambda: render(before, after, path, encoding)
+        loader = self._image_loader()
+
+        def work():
+            rendered = render(before, after, path, encoding)
+            try:
+                content = compare(before, after, rendered, encoding, loader)
+            except Exception as exc:
+                logging.getLogger("patch2repo").warning("Formatted view of %s: %s", path, exc)
+                content = None
+            return dataclasses.replace(rendered, formatted=decode_images(content))
+
+        return work
+
+    def _image_loader(self):
+        """Images of the patch first, then files of the selected repository."""
+        review = self.review
+        sides = {
+            True: {s.path: s.content for s in review.after},
+            False: {s.path: s.content for s in review.before},
+        }
+
+        def load(path: str, after: bool) -> bytes | None:
+            if path in sides[after]:
+                return sides[after][path]
+            return repository_image(review.repo.root, path)
+
+        return load
+
+    def _update_raw_button(self):
+        markdown = bool(self.patch and self._current >= 0) and is_markdown(
+            self.patch.files[self._current].path
+        )
+        editing = self._editing is not None
+        available = markdown and (editing or self.diff.rendered.formatted is not None)
+        self.raw_button.setVisible(markdown)
+        self.raw_button.setEnabled(available)
+        self.whitespace_button.setEnabled(not (available and not self.host.raw_markdown) or editing)
+
+    def show_raw_markdown(self, raw: bool):
+        with QSignalBlocker(self.raw_button):
+            self.raw_button.setChecked(raw)
+        if raw != self.diff.raw_text:
+            visited = self._visited.pop(self._current, set())
+            self._switching = True
+            try:
+                self._visited[self._current] = self.diff.set_raw_text(raw, visited)
+            finally:
+                self._switching = False
+            if self.diff.change_index >= 0:
+                self._change_visited(self.diff.change_index)
+        self._show_edit_preview()
+        self._update_raw_button()
+        self.update_next_label()
+
     def _cache(self, key, rendered):
         # keep a small bounded cache rather than a second full patch in memory
         if key not in self._render_cache and len(self._render_cache) >= 8:
@@ -1568,8 +1665,9 @@ class ReviewTab(QWidget):
     def _show_rendered(self, index, rendered, line_counts, start="first"):
         self.diff.show_render(rendered, line_counts, start)
         self._seen.add(index)
-        if not rendered.changes:
+        if not self.diff.changes:
             self._set_reviewed(index, True)
+        self._update_raw_button()
         self._paint_state(index)
         self._controls()
 
@@ -1584,7 +1682,7 @@ class ReviewTab(QWidget):
         review = self.review
         change = self.patch.files[following]
         before, after = review.pair(following)
-        job = Job(lambda: render(before, after, change.path, encoding), self)
+        job = Job(self._comparison(before, after, change.path, encoding), self)
         self._prefetching = following
         self._render_jobs.add(job)
 
@@ -1629,7 +1727,7 @@ class ReviewTab(QWidget):
         if self._active_render is not None:
             return
         rows = self._visible_rows()
-        if self.diff.rendered.changes and (not self.diff.at_edge(direction) or len(rows) <= 1):
+        if self.diff.changes and (not self.diff.at_edge(direction) or len(rows) <= 1):
             if self.diff.at_edge(direction) and direction > 0 and self.host.continue_review(self):
                 return
             self.diff.navigate(direction)
@@ -1646,7 +1744,7 @@ class ReviewTab(QWidget):
 
     def _next_label(self) -> str:
         """Where the Next button leads from here. Mirrors _step_change."""
-        if self.diff.rendered.changes and not self.diff.at_edge(1):
+        if self.diff.changes and not self.diff.at_edge(1):
             return "Next change"
         rows = self._visible_rows()
         if self._current in rows and self._current != rows[-1]:
@@ -1712,7 +1810,7 @@ class ReviewTab(QWidget):
             editor.show_whitespace(visible)
 
     def set_code_font(self, size: int, family: str):
-        for editor in self.diff.editors():
+        for editor in (*self.diff.editors(), self.diff.formatted, self.edit_preview):
             editor.set_code_font(size, family)
 
     # files
@@ -1726,8 +1824,7 @@ class ReviewTab(QWidget):
         change = self.patch.files[self._current]
         after_side = self._applied and change.new is not None
         relative = change.new if after_side else (change.old or change.new)
-        editor = self.diff.right if after_side else self.diff.left
-        line = editor.current_line_number() or 1
+        line = self.diff.line_number(after_side)
         return Path(root).joinpath(*relative.split("/")), line
 
     def _open_in_editor(self):
@@ -1905,7 +2002,7 @@ class ReviewTab(QWidget):
                 f"{PurePosixPath(change.path).name} cannot be edited here. {reason}", "warn"
             )
             return
-        line = self.diff.right.current_line_number() or 1
+        line = self.diff.line_number(True)
         self.result_editor.load(text.text, change.path)
         if self.result_editor.toPlainText() != text.text:
             self._status(
@@ -1919,6 +2016,13 @@ class ReviewTab(QWidget):
             f"Editing the result of {change.path}. Ctrl+S saves it into the patch, Esc cancels."
         )
         self.tabs.setCurrentIndex(TAB_COMPARE)
+        self.result_editor.setLineWrapMode(
+            QPlainTextEdit.LineWrapMode.WidgetWidth
+            if is_markdown(change.path)
+            else QPlainTextEdit.LineWrapMode.NoWrap
+        )
+        self._show_edit_preview()
+        self._update_raw_button()
         self.compare_stack.setCurrentIndex(1)
         self.result_editor.goto(max(0, line - 1))
         self.result_editor.setFocus()
@@ -1926,6 +2030,38 @@ class ReviewTab(QWidget):
             f"Editing {PurePosixPath(change.path).name}. Your change goes into the patch when you save."
         )
         self._controls()
+
+    def _show_edit_preview(self):
+        """Markdown is edited as text with the formatted result beside it."""
+        editing = self._editing is not None
+        path = self.patch.files[self._editing[0]].path if editing else ""
+        shown = editing and is_markdown(path) and not self.host.raw_markdown
+        self.edit_preview.setVisible(shown)
+        if shown:
+            self._update_preview()
+
+    def _preview_later(self):
+        if self._editing is not None and self.edit_preview.isVisibleTo(self):
+            self._preview_timer.start()
+
+    def _update_preview(self):
+        if self._editing is None or not self.review:
+            return
+        path = self.patch.files[self._editing[0]].path
+        content = preview(self.result_editor.toPlainText(), path, self._image_loader())
+        if content is None:
+            self.edit_preview.hide()
+            return
+        self.edit_preview.show_content(decode_images(content), keep_position=True)
+        self._preview_follow()
+
+    def _preview_follow(self):
+        if self._editing is not None and self.edit_preview.isVisibleTo(self):
+            self.edit_preview.show_line(self.result_editor.textCursor().blockNumber() + 1)
+
+    def _preview_clicked(self, line: int):
+        self.result_editor.goto(line - 1)
+        self.result_editor.setFocus()
 
     def cancel_edit(self, ask: bool = True):
         if self._editing is None or self.busy():
@@ -2266,6 +2402,14 @@ class ReviewTab(QWidget):
         self.chain_finished.emit(success)
 
     # events
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.raw_button.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+            if self.width() >= COMPACT_WIDTH
+            else Qt.ToolButtonStyle.ToolButtonIconOnly
+        )
 
     def eventFilter(self, watched, event):
         if watched is self.files.viewport() and event.type() == QEvent.Type.MouseButtonPress:

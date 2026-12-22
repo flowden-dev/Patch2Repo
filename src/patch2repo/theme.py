@@ -126,6 +126,7 @@ QLabel#addedCount {{ font-family: {m}; font-weight: 700; color: {C.ADDED}; backg
 QLabel#changeCount {{ font-family: {m}; color: {C.TEXT}; padding: 0 4px; }}
 QLabel#paneTitle {{ font-family: {m}; font-size: 8.5pt; color: {C.DIM}; padding: 6px 8px; }}
 QWidget#paneHeader {{ background: {C.PANEL}; border-bottom: 1px solid {C.LINE}; }}
+QWidget#paneSide {{ background: transparent; }}
 QLabel#diffNote {{ font-family: {m}; font-size: 8.5pt; color: {C.FAINT}; background: {C.PANEL}; border-top: 1px solid {C.LINE}; padding: 5px 10px; }}
 
 QFrame#status {{ border-radius: 4px; border: 1px solid {C.LINE}; background: {C.PANEL}; }}
@@ -193,6 +194,7 @@ QTreeWidget::item:hover, QListWidget::item:hover {{ background: {C.RAISED}; }}
 QHeaderView::section {{ background: {C.PANEL}; color: {C.DIM}; border: 0; padding: 6px; }}
 
 QPlainTextEdit, QTextEdit {{ background: {C.CODE}; color: {C.TEXT}; border: 0; selection-background-color: #1d4b5c; }}
+QTextBrowser#formatted {{ font-family: "{UI_FAMILY}"; }}
 QPlainTextEdit#source, QPlainTextEdit#log {{ font-family: {m}; }}
 QLabel#commitText {{ font-family: {m}; background: {C.RAISED}; border: 1px solid {C.LINE}; border-radius: 4px; padding: 10px 12px; }}
 QPlainTextEdit#commitEditor {{ font-family: {m}; background: {C.RAISED}; border: 1px solid {C.LINE}; border-radius: 4px; padding: 6px 8px; }}

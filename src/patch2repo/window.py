@@ -75,6 +75,7 @@ KEYS = {
     "find": "Ctrl+F",
     "goto_file": "Ctrl+P",
     "whitespace": "Alt+W",
+    "raw_text": "Alt+M",
     "editor": "Ctrl+E",
     "reveal": "Ctrl+Shift+E",
     "copy_commit": "Ctrl+Shift+C",
@@ -109,6 +110,7 @@ class MainWindow(QMainWindow):
         self._loader: Job | None = None
         self._loads: deque[str] = deque()
         self._batch: dict | None = None
+        self.raw_markdown = False
         self._closing_done = False
         self._options = {key: store.get(key, default) is True for key, _, default in OPTIONS}
         self.setWindowTitle(APP_NAME)
@@ -308,6 +310,13 @@ class MainWindow(QMainWindow):
             KEYS["whitespace"],
             lambda: self.set_whitespace(not self.store.get("show_whitespace", False)),
             "pilcrow",
+        )
+        self._action(
+            menu,
+            "Raw Markdown text",
+            KEYS["raw_text"],
+            lambda: self.set_raw_markdown(not self.raw_markdown),
+            "markdown",
         )
         self._action(
             menu, "Edit the result", KEYS["edit_result"], self._on_tab("edit_result"), "edit"
@@ -515,6 +524,13 @@ class MainWindow(QMainWindow):
     def apply_view_settings(self, tab):
         tab.set_code_font(self.store.get("font_size", 11), code_family(self.store.get("code_font")))
         tab.show_whitespace(self.store.get("show_whitespace", False) is True)
+        tab.show_raw_markdown(self.raw_markdown)
+
+    def set_raw_markdown(self, raw: bool):
+        """Shared by all tabs until the app closes. Every start shows formatted Markdown."""
+        self.raw_markdown = bool(raw)
+        for tab in self.tabs():
+            tab.show_raw_markdown(self.raw_markdown)
 
     def set_whitespace(self, visible: bool):
         visible = bool(visible)
@@ -1141,7 +1157,7 @@ class MainWindow(QMainWindow):
                         ("search", "Find in code", KEYS["find"]),
                         ("filter", "Filter files", KEYS["goto_file"]),
                         ("pilcrow", "Show spaces and tabs", KEYS["whitespace"]),
-                        ("columns", "Switch view", "Ctrl+1…5"),
+                        ("markdown", "Raw Markdown text", KEYS["raw_text"]),
                     ),
                 ),
                 (
@@ -1174,7 +1190,7 @@ class MainWindow(QMainWindow):
                         ("scan", "Scan saved repositories", KEYS["scan"]),
                         ("shield-check", "Check again", KEYS["check"]),
                         ("sliders", "Settings", KEYS["settings"]),
-                        ("keyboard", "This window", KEYS["help"]),
+                        ("columns", "Switch view", "Ctrl+1…5"),
                     ),
                 ),
             ),

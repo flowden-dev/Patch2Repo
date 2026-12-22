@@ -63,6 +63,8 @@ flowchart LR
 | `integration.py` | Per-user Explorer verbs per kind, quoting, removal and old copy cleanup |
 | `desktop.py` | Title bars, Explorer reveal, editor detection and commands |
 | `diff.py` | Bounded diff alignment and syntax spans |
+| `markdown.py` | Markdown to aligned blocks, cleaned HTML and change runs |
+| `formatted.py` | View for formatted comparisons and the edit preview |
 | `theme.py`, `icons.py` | Palette, bundled fonts, style sheet, SVG icon engine |
 | `widgets.py` | Code editor, gutters, synchronized diff panes |
 | `overview.py` | Integrated change scrollbars, cached markers and count rendering |
@@ -72,7 +74,7 @@ flowchart LR
 | `window.py` | Patch tabs, job coordination between tabs, batch actions, settings |
 | `app.py` | Arguments, startup, styling and single-instance handoff |
 
-`patch`, `binary`, `git`, `engine`, `notes`, `sources`, `storage` and `diff` import no Qt widgets.
+`patch`, `binary`, `git`, `engine`, `notes`, `sources`, `storage`, `diff` and `markdown` import no Qt widgets.
 
 Preference connections commit or roll back within a scope and close immediately.
 Related settings are committed together; live UI settings change only after the
@@ -119,6 +121,27 @@ is written before the user clicks Apply or presses its shortcut.
 Notes are read once when a patch file is opened. A `__README.html` next to the
 patch is used only when its embedded report names the patch file. Report text is
 shown as escaped plain text with `code` spans.
+
+## Formatted Markdown
+
+`markdown.py` parses both sides with markdown-it-py, whose tokens carry source line
+ranges, and splits them into blocks: one per paragraph, heading, list item, table or
+code block. Lines without a visible form, such as link definitions, get a block of their
+own, so every line with content belongs to exactly one block. Blocks are compared by
+source text, never by their formatted look. A pair that differs only in the source is
+shown as source.
+
+The parser's HTML passes a cleaner that rebuilds it from a small set of tags, closes
+everything it opens and shows anything else as text. Image paths are resolved inside
+the repository with the same checks as patch paths. Remote addresses are never requested.
+
+`formatted.py` fills one Qt table with a row per block, so both sides stay aligned at any
+width. If markup still produced a different number of rows, the blocks are shown as
+source. The plain and the formatted view implement the same change navigation, and
+switching carries over visited changes only when all of their lines were visited.
+
+Editing always works on the plain text. The preview is derived from it and never written
+back, so lines the user does not touch keep their exact bytes.
 
 ## Safety contract
 

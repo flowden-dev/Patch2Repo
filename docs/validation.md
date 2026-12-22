@@ -1,12 +1,13 @@
 # Validation
 
-This record describes local checks for version **1.3.0** on **2026-12-22**.
+This record describes local checks for version **1.4.0** on **2026-12-22**.
 It does not represent a hosted CI run or native Windows acceptance.
 
 | Check | Result |
 | --- | --- |
 | Environment | Python 3.13, Git 2.43.0, PySide6 6.8.3; Linux x86_64 |
-| Regression suite | 291 passed; 2 skipped |
+| Regression suite | 324 passed; 2 skipped |
+| Markdown stress test | 82,000 random document pairs: no crash, no lost line, no hidden change |
 | Ruff lint and formatting | Passed |
 | Source distribution and wheel | Built; fonts and icons included in the wheel |
 | Application smoke test | Passed from source and from the installed wheel |
@@ -20,7 +21,7 @@ The suite covers real Git application, index and history preservation, repositor
 scanning, local edits, stale reviews, unsafe paths, attributes and encodings, binary
 patches, recovery failures, draft editing, scroll synchronization, change navigation
 across files and patches, review progress, opt-in confirmation, the one-click apply,
-commit and push run, patch tabs, ZIP bundles and folders,
+commit and push run, formatted Markdown and its raw text switch, patch tabs, ZIP bundles and folders,
 delivery report parsing and order, commits that leave other staged work alone,
 commit plans with local edits, later edits and ignored files, hook rejections,
 pushes to a local remote, batch apply and commit across repositories, rechecks of

@@ -7,7 +7,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from pygments import lex
-from pygments.lexers import TextLexer, get_lexer_for_filename
+from pygments.lexers import TextLexer, get_lexer_by_name, get_lexer_for_filename
 from pygments.util import ClassNotFound
 
 from .engine import FileState
@@ -44,6 +44,7 @@ class Rendered:
     changes: tuple[int, ...]
     note: str
     limited: bool = False
+    formatted: object = None
 
 
 def utf16_length(value: str) -> int:
@@ -96,13 +97,25 @@ def file_description(state: FileState, encoding: str, text: str | None = None) -
 
 
 def _syntax(text: str, filename: str) -> list[tuple[Span, ...]]:
-    rows: list[list[Span]] = [[] for _ in text.split("\n")]
-    if len(text) > MAX_SYNTAX_BYTES:
-        return [() for _ in rows]
     try:
         lexer = get_lexer_for_filename(filename, stripnl=False, ensurenl=False)
     except ClassNotFound:
         lexer = TextLexer(stripnl=False, ensurenl=False)
+    return _spans(text, lexer)
+
+
+def spans_for_language(text: str, language: str) -> list[tuple[Span, ...]]:
+    try:
+        lexer = get_lexer_by_name(language or "text", stripnl=False, ensurenl=False)
+    except ClassNotFound:
+        lexer = TextLexer(stripnl=False, ensurenl=False)
+    return _spans(text, lexer)
+
+
+def _spans(text: str, lexer) -> list[tuple[Span, ...]]:
+    rows: list[list[Span]] = [[] for _ in text.split("\n")]
+    if len(text) > MAX_SYNTAX_BYTES:
+        return [() for _ in rows]
     style = SyntaxStyle
     row, column = 0, 0
     try:

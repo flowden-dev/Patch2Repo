@@ -48,12 +48,30 @@ Other tools above the comparison:
 
 - **Find in code** (<kbd>Ctrl</kbd>+<kbd>F</kbd>) searches the pane you used last, then the other pane.
 - **Filter files** (<kbd>Ctrl</kbd>+<kbd>P</kbd>) narrows the list; <kbd>Enter</kbd> or <kbd>↓</kbd> opens the first match.
+- **Raw text** (<kbd>Alt</kbd>+<kbd>M</kbd>) appears for [Markdown files](#markdown-files).
 - The pilcrow button (<kbd>Alt</kbd>+<kbd>W</kbd>) shows spaces and tabs, useful for Python indentation.
 - The encoding menu changes how text is displayed. File and patch bytes are never converted.
 - **Open in editor** (<kbd>Ctrl</kbd>+<kbd>E</kbd>) opens the file at the current line. Before Apply that is the current file; afterwards it is the patched file.
 - **Show in Explorer** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>) selects the file in Explorer.
 
 Binary files and files beyond the display limits show their size and SHA-256 hash instead of text. The **Patch** tab shows the raw patch, and **Log** shows Git's output and the scan results.
+
+## Markdown files
+
+`.md` and `.markdown` files open formatted, with headings, lists, tables, code and images. Both versions sit side by side, block by block. Changed blocks are red or green, and the words that changed are brighter. A new or deleted file uses the full width. **Next change**, search and the change map work as they do in code.
+
+![A README shown formatted, before and after the patch](images/markdown.png)
+
+**Raw text** (<kbd>Alt</kbd>+<kbd>M</kbd>) switches to the plain text and back. You stay at the same change, and changes you have already seen stay seen. The switch applies to all open patches until you close the app.
+
+Formatting does not hide changes:
+
+- A change that looks the same when formatted, such as `*` instead of `_`, is shown as source text.
+- A changed link or image address appears in amber below the block. Hover a link to see its address.
+- Comments, link definitions and front matter are visible.
+- When a change only adds or removes blank lines, a note below the comparison says so.
+
+Images are shown when they are in the patch or the repository. Nothing is loaded from the internet, so badges appear as text. Files over 512 KiB or 6,000 lines open as raw text.
 
 ## Notes and commit messages
 
@@ -70,6 +88,10 @@ Required to-do items put a count on the tab. The first one is repeated in the st
 Press <kbd>F2</kbd> or **Edit** above a file to change what the file will look like after the patch. The Compare view turns into an editor with the file's full result. <kbd>Ctrl</kbd>+<kbd>S</kbd> saves your version into the patch, <kbd>Esc</kbd> leaves without saving.
 
 On save, Patch2Repo rewrites only that file's section of the patch, checks the new patch against the repository and confirms that it produces exactly your text and leaves every other file as before. The patch file is then overwritten. The old bytes go to `patch-edits` in the data folder first. A patch inside a ZIP bundle is replaced inside the archive, and its copy in `changed-files` is updated too. The review confirmation is cleared, so check the change and confirm again before applying. With **Confirm when all files are reviewed** on, the edited file counts as reviewed because you wrote it.
+
+In a Markdown file, the formatted result is shown next to the text and updates while you type. Click a block in it to jump to its lines. **Raw text** hides it.
+
+![Editing a README with the formatted result beside it](images/markdown-edit.png)
 
 Editing works for text files up to 4 MiB in UTF-8, UTF-16 or Windows-1252, with LF or CRLF line endings kept as they were. Deleted, renamed and binary files stay read-only. If the patch file changed on disk since you opened it, nothing is saved.
 
@@ -146,7 +168,7 @@ A `before_sha256` of `null` means the file did not exist; an `after_sha256` of `
 
 **Commit** holds the switches described above and whether the message is copied after Apply.
 
-**Repositories** lists the saved repositories. **Forget missing folders** cleans up repositories that were moved or deleted. Forgetting a repository never touches its files.
+**Repositories** lists the saved repositories. **Forget missing folders** cleans up repositories that were moved or deleted. The repository folders themselves are never changed.
 
 **System** controls the Explorer menu and shows the data folder. Tick where **Open with Patch2Repo** should appear: patch files, ZIP archives, folders. When the menu is installed, saving applies the change right away. **Install / repair** registers the ticked entries again and **Remove menu** removes them all. **Open data folder** opens the folder with settings, recovery copies and the log.
 

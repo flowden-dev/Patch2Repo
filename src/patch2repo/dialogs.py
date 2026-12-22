@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import platform
 import sys
 from pathlib import Path
@@ -32,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__, icons
-from .components import app_pixmap, icon_label, primary_text, rule
+from .components import app_pixmap, icon_label, rule
 from .desktop import DETECTED, LABELS, PRESETS, resolve_editor
 from .integration import KIND_LABELS, KINDS
 from .theme import MONO_FAMILY, C
@@ -204,17 +203,11 @@ class SettingsDialog(QDialog):
             for key, text, detail in switches:
                 box = QCheckBox(text)
                 box.setChecked(store.get(key, key == "copy_commit_on_apply") is True)
-                box.toggled.connect(self._options_changed)
                 layout.addWidget(box)
                 hint = _note(detail)
                 hint.setContentsMargins(24, 0, 0, 4)
                 layout.addWidget(hint)
                 self.options[key] = box
-        layout.addWidget(rule())
-        self.options_summary = _note("", "dim")
-        self.options_summary.setTextFormat(Qt.TextFormat.RichText)
-        layout.addWidget(self.options_summary)
-        self._options_changed()
         layout.addStretch()
         self.pages.addTab(commit, icons.icon("commit"), "Commit")
 
@@ -235,7 +228,6 @@ class SettingsDialog(QDialog):
         repo_buttons.addWidget(self.forget_missing)
         repo_buttons.addStretch()
         layout.addLayout(repo_buttons)
-        layout.addWidget(_note("Forgetting a repository never touches its files."))
         self._fill_repos()
         self.pages.addTab(repositories, icons.icon("repo"), "Repositories")
 
@@ -297,14 +289,6 @@ class SettingsDialog(QDialog):
         if page in PAGES:
             self.pages.setCurrentIndex(PAGES.index(page))
         self._editor_selected()
-
-    def _options_changed(self, *_):
-        chosen = {key: box.isChecked() for key, box in self.options.items()}
-        step = primary_text(chosen["commit_after_apply"], chosen["push_after_commit"])
-        self.options_summary.setText(
-            f'The main button will read <span style="color:{C.SIGNAL}">{html.escape(step)}</span>. '
-            "The arrow next to it has the first four switches too."
-        )
 
     def _choose_git(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -517,11 +501,6 @@ class ShortcutsDialog(QDialog):
             column.addStretch()
             body.addLayout(column, 1)
         layout.addLayout(body)
-        tip = QLabel(
-            "Every action also has a button or a menu entry. Hover a button to see its key."
-        )
-        tip.setObjectName("faint")
-        layout.addWidget(tip, 0, Qt.AlignmentFlag.AlignHCenter)
         width = max(self.CARD_WIDTH, *(card.sizeHint().width() for card in cards))
         for card in cards:
             card.setFixedWidth(width)

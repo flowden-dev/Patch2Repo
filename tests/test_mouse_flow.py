@@ -188,7 +188,7 @@ def test_button_texts_have_no_mnemonic_marker():
     assert MENU_TEXT == "Open with Patch2Repo"
 
 
-def test_settings_use_the_menu_names_and_preview_the_button(qtbot, tmp_path, repo, patch):
+def test_settings_use_the_menu_names(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     ready(qtbot, window)
     dialog = SettingsDialog(window, "Commit")
@@ -196,10 +196,6 @@ def test_settings_use_the_menu_names_and_preview_the_button(qtbot, tmp_path, rep
     for key, text, _ in OPTIONS:
         assert dialog.options[key].text() == text
         assert dialog.values()[key] is False
-    assert "Apply patch" in dialog.options_summary.text()
-    dialog.options["commit_after_apply"].setChecked(True)
-    dialog.options["push_after_commit"].setChecked(True)
-    assert "Apply, commit and push" in dialog.options_summary.text()
 
 
 def test_shortcut_rows_line_up(qtbot, tmp_path, repo, patch, styled):

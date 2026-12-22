@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.0 (2026-12-22)
+
+### Added
+
+- Markdown files open formatted, before and after the patch side by side, with changed blocks and words marked. Raw text (Alt+M) switches to the plain file and back
+- Editing a Markdown file shows the formatted result next to the text while you type
+
+### Changed
+
+- Removed hint texts from the keyboard shortcuts window and from the Commit and Repositories pages in Settings
+
+### Fixed
+
+- Previous and Next looked active while a file was being edited
+
 ## 1.3.0 (2026-12-22)
 
 ### Added

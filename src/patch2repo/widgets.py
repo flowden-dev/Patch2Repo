@@ -27,7 +27,8 @@ from PySide6.QtWidgets import (
 )
 
 from .diff import Line, Rendered
-from .overview import ChangeOverview, OverviewData
+from .formatted import FormattedView
+from .overview import OVERVIEW_WIDTH, ChangeOverview, OverviewData
 from .theme import MONO_FAMILY, C
 
 
@@ -198,6 +199,9 @@ class CodeEditor(QPlainTextEdit):
             self.setUpdatesEnabled(True)
         self.gutter.update()
 
+    def overview_row(self) -> int:
+        return self.textCursor().blockNumber()
+
     def goto(self, row: int):
         self.setTextCursor(QTextCursor(self.document().findBlockByNumber(row)))
         self.centerCursor()
@@ -286,6 +290,7 @@ class DiffView(QWidget):
         column.addWidget(self.placeholder_text)
         column.addStretch()
         self.panes.addWidget(self.placeholder)
+        self.panes.addWidget(self._build_formatted())
         layout.addWidget(self.panes, 1)
         self.note = QLabel("Open a patch to review its changes.")
         self.note.setObjectName("diffNote")
@@ -301,6 +306,139 @@ class DiffView(QWidget):
         self.rendered = Rendered((), (), (), "")
         self.blocks: tuple[tuple[int, int], ...] = ()
         self.change_index = -1
+        self.raw_text = False
+        self._stale = False
+
+    def _build_formatted(self) -> QWidget:
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        header = QWidget()
+        header.setObjectName("paneHeader")
+        row = QHBoxLayout(header)
+        row.setContentsMargins(0, 0, OVERVIEW_WIDTH, 0)
+        row.setSpacing(0)
+        self.formatted_labels = []
+        for text, color in (("Current file", C.REMOVED), ("After patch", C.ADDED)):
+            side = QWidget()
+            side.setObjectName("paneSide")
+            inner = QHBoxLayout(side)
+            inner.setContentsMargins(10, 0, 10, 0)
+            inner.setSpacing(0)
+            swatch = QLabel()
+            swatch.setFixedSize(8, 8)
+            swatch.setStyleSheet(f"background: {color}; border-radius: 2px;")
+            label = QLabel(text)
+            label.setObjectName("paneTitle")
+            inner.addWidget(swatch)
+            inner.addWidget(label, 1)
+            row.addWidget(side, 1)
+            self.formatted_labels.append(side)
+        column.addWidget(header)
+        self.formatted = FormattedView()
+        self.formatted.setAccessibleName("Formatted comparison")
+        self.formatted.change_requested.connect(self._formatted_jump)
+        column.addWidget(self.formatted, 1)
+        return page
+
+    @property
+    def shows_formatted(self) -> bool:
+        return self.rendered.formatted is not None and not self.raw_text
+
+    @property
+    def changes(self) -> tuple[int, ...]:
+        """First rows of the changes in the visible form of the file."""
+        if self.shows_formatted:
+            return tuple(start for start, _ in self.rendered.formatted.changes)
+        return self.rendered.changes
+
+    def change_lines(self) -> list[tuple[set[int], set[int]]]:
+        """Changed source lines before and after the patch, for each visible change."""
+        found = []
+        if self.shows_formatted:
+            for start, end in self.rendered.formatted.changes:
+                rows = [r for r in self.rendered.formatted.rows[start:end] if r.kind != "equal"]
+                found.append(
+                    tuple(
+                        {n + 1 for b in side if b is not None for n in range(b.start, b.end)}
+                        for side in ([r.left for r in rows], [r.right for r in rows])
+                    )
+                )
+            return found
+        for start, end in self.blocks:
+            found.append(
+                tuple(
+                    {line.number for line in lines[start:end] if line.number is not None}
+                    for lines in (self.rendered.left, self.rendered.right)
+                )
+            )
+        return found
+
+    def set_raw_text(self, raw: bool, visited: set[int] = frozenset()) -> set[int]:
+        """Switch between formatted and plain text and stay at the same change.
+
+        Returns the visited changes in the new form: those whose lines were all seen before.
+        """
+        if raw == self.raw_text:
+            return set(visited)
+        old, index = self.change_lines(), self.change_index
+        self.raw_text = raw
+        if self.rendered.formatted is None:
+            return set(visited)
+        new = self.change_lines()
+
+        def touching(lines):
+            return [i for i, (a, b) in enumerate(old) if (a & lines[0]) or (b & lines[1])]
+
+        carried = {
+            i for i, lines in enumerate(new) if (seen := touching(lines)) and set(seen) <= visited
+        }
+        target = next((i for i, lines in enumerate(new) if index in touching(lines)), 0)
+        self._show_form()
+        if new:
+            self.change_index = target
+            self._jump_to(target)
+        else:
+            self.change_index = -1
+            self._update_change_count()
+        return carried
+
+    def _show_form(self):
+        """Fill and show the page for the current form; the other one is built when needed."""
+        if self.shows_formatted:
+            content = self.rendered.formatted
+            if self._stale:
+                self.formatted.show_content(content)
+                self._stale = False
+            self.formatted_labels[0].setVisible(not content.single or not self.rendered_after)
+            self.formatted_labels[1].setVisible(not content.single or self.rendered_after)
+            self.note.setText(content.note)
+            self.panes.setCurrentIndex(2)
+        else:
+            self.note.setText(self.rendered.note)
+            self.panes.setCurrentIndex(0)
+
+    @property
+    def rendered_after(self) -> bool:
+        return any(line.number is not None for line in self.rendered.right)
+
+    def _formatted_jump(self, index: int):
+        self.change_index = index
+        self._jump_to(index)
+
+    def _jump_to(self, index: int):
+        if self.shows_formatted:
+            self.formatted.goto_change(index)
+            self._update_change_count()
+        else:
+            self._jump(self.rendered.changes[index])
+
+    def line_number(self, after: bool) -> int:
+        """The source line the reader is looking at."""
+        if self.shows_formatted:
+            return self.formatted.line_number(after)
+        return (self.right if after else self.left).current_line_number() or 1
 
     def editors(self):
         return (self.left, self.right)
@@ -355,17 +493,22 @@ class DiffView(QWidget):
                 pixmap("columns", "faint", 36, self.devicePixelRatioF())
             )
             self.placeholder_text.setText(rendered.note)
-        self.panes.setCurrentIndex(1 if empty else 0)
+        self._stale = True
+        if empty:
+            self.panes.setCurrentIndex(1)
+        else:
+            self._show_form()
         self.note.setVisible(not empty)
         self.change_index = -1
-        if rendered.changes:
-            self.change_index = len(rendered.changes) - 1 if start == "last" else 0
-            self._jump(rendered.changes[self.change_index])
+        changes = self.changes
+        if changes:
+            self.change_index = len(changes) - 1 if start == "last" else 0
+            self._jump_to(self.change_index)
         else:
             self._update_change_count()
 
     def _update_change_count(self):
-        total = len(self.rendered.changes)
+        total = len(self.changes)
         noun = "change" if total == 1 else "changes"
         self.change_count.setText(
             f"{self.change_index + 1} / {total} {noun}"
@@ -380,7 +523,8 @@ class DiffView(QWidget):
         )
         self.change_count.setToolTip("Highlighted change blocks in the selected file")
         index = self.change_index
-        start, end = self.blocks[index] if 0 <= index < len(self.blocks) else (-1, -1)
+        visible = not self.shows_formatted and 0 <= index < len(self.blocks)
+        start, end = self.blocks[index] if visible else (-1, -1)
         for editor in self.editors():
             editor.set_active(start, end)
         if self.change_index >= 0:
@@ -392,7 +536,7 @@ class DiffView(QWidget):
 
     def at_edge(self, direction: int) -> bool:
         """True when moving further would leave this file's changes."""
-        changes = self.rendered.changes
+        changes = self.changes
         if not changes:
             return True
         if self.change_index >= 0:
@@ -401,10 +545,12 @@ class DiffView(QWidget):
         return row >= changes[-1] if direction > 0 else row <= changes[0]
 
     def navigate(self, direction: int):
-        if not self.rendered.changes or not direction:
+        if not self.changes or not direction:
             return
         if self.change_index >= 0:
             index = self.change_index + direction
+        elif self.shows_formatted:
+            index = 0 if direction > 0 else -1
         else:
             row = self._search_editor.textCursor().blockNumber()
             index = (
@@ -412,9 +558,8 @@ class DiffView(QWidget):
                 if direction > 0
                 else bisect_left(self.rendered.changes, row) - 1
             )
-        self.change_index = index % len(self.rendered.changes)
-        row = self.rendered.changes[self.change_index]
-        self._jump(row)
+        self.change_index = index % len(self.changes)
+        self._jump_to(self.change_index)
 
     def _jump(self, row: int):
         # navigating a marker must preserve the user's horizontal position
@@ -447,6 +592,11 @@ class DiffView(QWidget):
     def find(self, text: str) -> bool:
         if not text:
             return False
+        if self.shows_formatted:
+            if self.formatted.find(text):
+                return True
+            self.formatted.moveCursor(QTextCursor.MoveOperation.Start)
+            return self.formatted.find(text)
         other = self.right if self._search_editor is self.left else self.left
         for editor in (self._search_editor, other):
             if editor.find(text):

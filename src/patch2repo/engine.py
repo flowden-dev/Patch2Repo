@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .git import Git
-from .patch import Patch, PatchError, replace_block
+from .patch import Patch, PatchError, replace_block, safe_path
 from .storage import path_key, repository_lock
 
 MAX_FILE_BYTES = 32 * 1024 * 1024
@@ -251,6 +251,20 @@ def _safe_target(root: Path, relative: str) -> Path:
     if not target.resolve().is_relative_to(root):
         raise PatchError(f"Path escapes the repository: {relative}")
     return target
+
+
+MAX_PREVIEW_IMAGE = 8 * 1024 * 1024
+
+
+def repository_image(root: Path, relative: str) -> bytes | None:
+    """A picture shown in formatted Markdown, read only from inside the repository."""
+    try:
+        target = _safe_target(root, safe_path(relative))
+        if target.stat().st_size > MAX_PREVIEW_IMAGE:
+            return None
+        return target.read_bytes()
+    except (OSError, PatchError, ValueError):
+        return None
 
 
 def _read_signature(info: os.stat_result) -> tuple[int, ...]:

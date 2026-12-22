@@ -118,6 +118,29 @@ if __name__ == "__main__":
     count = export(Path(sys.argv[1]), Path(sys.argv[2]))
     print(f"exported {count} samples")
 ''',
+    "README.md": """# Sensor hub
+
+Collects samples from several sensors and hands them to the UI in batches.
+
+## Use
+
+1. Create a `SensorHub`.
+2. Call `record` for every sample.
+3. Call `drain` once per frame.
+
+> `record` and `drain` must run on the same thread.
+
+| Setting | Default | Meaning |
+| --- | ---: | --- |
+| Capacity | 256 | Samples kept before new ones are dropped |
+
+## Build
+
+```sh
+cmake -S . -B build
+cmake --build build
+```
+""",
     "CMakeLists.txt": """cmake_minimum_required(VERSION 3.24)
 project(sensor_hub LANGUAGES CXX)
 
@@ -186,6 +209,17 @@ add_executable(ring_buffer_tests tests/ring_buffer_tests.cpp)
 target_link_libraries(ring_buffer_tests PRIVATE sensor_hub)
 add_test(NAME ring_buffer COMMAND ring_buffer_tests)
 """,
+    "README.md": FILES["README.md"]
+    .replace("in batches.", "in batches. Recording is **thread safe**.")
+    .replace(
+        "> `record` and `drain` must run on the same thread.",
+        "> `record` may run on a sensor thread while the UI calls `drain`.",
+    )
+    .replace(
+        "are dropped |\n",
+        "are dropped |\n| Dropped | 0 | Counts samples that did not fit |\n",
+    )
+    .replace("cmake --build build\n", "cmake --build build\nctest --test-dir build\n"),
     "tests/ring_buffer_tests.cpp": """#include "ring_buffer.hpp"
 
 #include <cassert>
@@ -448,6 +482,17 @@ def main():
                 hub.set_page(TAB_NOTES)
                 save("notes.png")
                 hub.set_page(0)
+                hub._select_file(
+                    next(i for i, c in enumerate(hub.patch.files) if c.path == "README.md")
+                )
+                state["step"] = 1.5
+            elif step == 1.5:
+                hub.diff.navigate(1)
+                save("markdown.png")
+                hub.edit_result()
+                save("markdown-edit.png")
+                hub.cancel_edit(ask=False)
+                files = hub.patch.files
                 for key in ONE_CLICK:
                     window.set_option(key, True)
                 for tab in tabs:
@@ -476,7 +521,7 @@ def main():
         timer.start(120)
         QTimer.singleShot(40000, app.quit)
         app.exec()
-    if len(shots) < 6:
+    if len(shots) < 8:
         print("Screenshot capture did not complete.", file=sys.stderr)
         return 1
     for shot in shots:

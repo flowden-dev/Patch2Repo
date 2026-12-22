@@ -50,9 +50,15 @@ A patch with a single change counts as reviewed as soon as it is shown, so the m
 
 Each patch gets a tab. **Next change** continues into the next tab, so you can review the whole ZIP without touching the tabs. Then click **Apply all** at the top. It follows the same switches: with commit and push on, every patch is applied, committed and pushed in order. It stops at the first problem.
 
+### Markdown files
+
+Markdown opens formatted, with the changes marked. Click **Raw text** above the comparison to see the plain file, and click it again to go back.
+
+![A README shown formatted, before and after the patch](images/markdown.png)
+
 ### Change something first
 
-Click **Edit** above the file, correct the result on screen and click **Save to patch**. Your version is written into the patch file. Without automatic confirmation, tick the review box again before you apply.
+Click **Edit** above the file, correct the result on screen and click **Save to patch**. Your version is written into the patch file. In a Markdown file, the formatted result appears next to the text while you type. Without automatic confirmation, tick the review box again before you apply.
 
 ## When it does not continue
 

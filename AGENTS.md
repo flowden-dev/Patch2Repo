@@ -25,6 +25,7 @@ Required invariants:
 - No network access except `git push` when the user asks for it
 - Read ZIP bundles in memory with size limits; never extract them
 - Report and patch text is data: escape it when shown, never run commands from it
+- Formatted Markdown never hides a source change, loads nothing remote and is never written back
 - Render jobs never block controls; stale results are dropped and jobs finish before close
 
 Run `python -m ruff check .`, `python -m ruff format --check .`, and

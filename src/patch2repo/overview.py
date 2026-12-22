@@ -233,7 +233,7 @@ class ChangeOverview(QScrollBar):
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event):
-        row = self.editor.textCursor().blockNumber()
+        row = self.editor.overview_row()
         starts = [b.start for b in self.data.blocks]
         key = event.key()
         if key == Qt.Key.Key_Down and starts:

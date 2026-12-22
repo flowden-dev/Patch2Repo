@@ -76,6 +76,7 @@ not skipped, partially applied or silently converted.
 | Syntax coloring | 512 KiB of decoded text per side |
 | Raw source preview | 2 MiB (larger input is visibly marked as truncated) |
 | Draft editing | 512 KiB, UTF-8 with LF; text must round-trip through the editor |
+| Formatted Markdown | 512 KiB and 6,000 lines per side; 40 images of up to 8 MiB each |
 | Cached comparisons | 8 files/encoding combinations |
 | Git captured output | 8 MiB per stream |
 | Git index inventory | 64 MiB stdout; staged modes checked without reading tracked file contents |

@@ -1,7 +1,8 @@
 # Development and packaging
 
 Use Python 3.12 x64 and Git. Python 3.11–3.13 are covered by the CI configuration.
-Runtime dependencies are Qt for Python Essentials 6.8.3 and Pygments 2.21.0.
+Runtime dependencies are Qt for Python Essentials 6.8.3, Pygments 2.21.0 and
+markdown-it-py 4.4.0.
 Dependencies are pinned in `pyproject.toml`; no web service is used at runtime.
 
 ```sh
@@ -119,6 +120,10 @@ footer remains readable and review confirmation is next to Apply.
 Click Next change repeatedly without moving the mouse: the button must stay in place while
 its label changes. Turn on all four switches in Settings, review a disposable patch and
 confirm that nothing is written before the main button is clicked.
+
+Open a patch with a README that has images, tables and badges. Compare the formatted view at
+100% and 150% scaling, switch to Raw text and back in the middle of the review, then edit the
+file and confirm the preview follows the cursor.
 
 Toggle Close when done, restart and confirm it is remembered. A verified
 apply (and commit, when Commit after apply is on) closes the tab when enabled; a
