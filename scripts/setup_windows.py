@@ -92,7 +92,7 @@ def install() -> int:
     retire_legacy()
     subprocess.Popen([str(runtime / "Scripts/pythonw.exe"), "-m", "patch2repo"])
     print("Installed. Right-click a patch, a ZIP bundle or a folder and choose")
-    print("Review with Patch2Repo. On Windows 11 it is under Show more options.")
+    print("Open with Patch2Repo. On Windows 11 it is under Show more options.")
     return 0
 
 

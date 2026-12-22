@@ -55,6 +55,7 @@ from .components import (
     SearchField,
     StatusBanner,
     file_tag,
+    primary_text,
 )
 from .desktop import missing_editor_message, open_in_editor, resolve_editor, reveal
 from .diff import display_text, render
@@ -69,6 +70,7 @@ from .widgets import DiffView, SourceEditor
 
 TAB_COMPARE, TAB_SOURCE, TAB_NOTES, TAB_COMMIT, TAB_LOG = range(5)
 STAGES = ("review", "applied", "committed", "pushed")
+NEXT_LABELS = ("Next change", "Next file", "Next patch", "Back to start")
 
 
 class Job(QThread):
@@ -185,6 +187,7 @@ class ReviewTab(QWidget):
         if text:
             button.setText(f" {text}")
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            button.setProperty("labelled", True)
         button.setToolTip(tip)
         button.setAccessibleName(tip.split(" · ")[0])
         button.setObjectName(object_name)
@@ -378,8 +381,8 @@ class ReviewTab(QWidget):
         )
         self.copy_path_button = self._tool("copy", "Copy the file path", self._copy_path)
         for button in (
-            self.mark_button,
             self.edit_result_button,
+            self.mark_button,
             self.editor_button,
             self.reveal_button,
             self.copy_path_button,
@@ -403,27 +406,37 @@ class ReviewTab(QWidget):
             f"Previous change · {keys['prev_change']}",
             lambda: self._step_change(-1),
             "text",
-            "",
-            "",
+            "Previous",
+            "step",
         )
         self.next_change = self._tool(
             "chevron-down",
             f"Next change, continues in the next file and patch · {keys['next_change']}",
             lambda: self._step_change(1),
-            "text",
-            "",
-            "",
+            "signal",
+            NEXT_LABELS[0],
+            "stepNext",
         )
+        # the label changes while the user keeps clicking, so the button must not resize
+        self.next_change.ensurePolished()
+        widths = []
+        for label in NEXT_LABELS:
+            self.next_change.setText(f" {label}")
+            widths.append(self.next_change.sizeHint().width())
+        self.next_change.setText(f" {NEXT_LABELS[0]}")
+        self.next_change.setFixedWidth(max(widths))
         toolbar.addWidget(self.prev_change)
         toolbar.addWidget(self.next_change)
         self.diff = DiffView()
         self.diff.layout().removeWidget(self.diff.summary)
         toolbar.addWidget(self.diff.summary)
         self.diff.visited.connect(self._change_visited)
+        self.diff.moved.connect(self.update_next_label)
         toolbar.addSpacing(8)
         self.find_text = SearchField("search", "Find in code")
         self.find_text.setMaximumWidth(240)
         self.find_text.returnPressed.connect(self._find)
+        self.find_text.textChanged.connect(lambda: self._show_missing(False))
         toolbar.addWidget(self.find_text)
         toolbar.addStretch()
         self.whitespace_button = self._tool(
@@ -561,7 +574,7 @@ class ReviewTab(QWidget):
         self.options_button = QToolButton()
         self.options_button.setObjectName("options")
         self.options_button.setIcon(icons.icon("chevron-down", "text"))
-        self.options_button.setToolTip("After apply: commit, push and close options")
+        self.options_button.setToolTip("Choose what the main button does")
         self.options_button.setAccessibleName("Apply options")
         self.options_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.options_button.setMenu(self.host.options_menu)
@@ -739,14 +752,11 @@ class ReviewTab(QWidget):
         done = False
         if not self._applied:
             icon = "bolt"
-            if commit_next and self.has_message():
-                text = "Apply, commit & push" if push_next else "Apply & commit"
-            else:
-                text = "Apply patch"
+            text = primary_text(commit_next and self.has_message(), push_next)
             enabled = ready and self.ack.isChecked()
             tip = "Apply to the working files · Ctrl+Enter"
         elif stage == "applied":
-            icon, text = "commit", "Commit & push" if push_next else "Commit"
+            icon, text = "commit", "Commit and push" if push_next else "Commit"
             enabled = bool(self.review) and not (self._plan and self._plan.problem)
             tip = (
                 self._plan.problem
@@ -1189,7 +1199,7 @@ class ReviewTab(QWidget):
         count = len(review.patch.files)
         files = "file" if count == 1 else "files"
         self._status(
-            f"Fits {name} on {review.repo.branch_label}. Review {count} {files}, then apply. F8 walks through every change."
+            f"Fits {name} on {review.repo.branch_label}. Click Next change (F8) to walk through {count} {files}."
             + (" Git reported warnings, see Log." if review.diagnostics else ""),
             "warn" if review.diagnostics or not saved else "ok",
         )
@@ -1433,14 +1443,34 @@ class ReviewTab(QWidget):
                 self.mark_button.setChecked(reviewed)
         self._update_review_progress()
         total = len(self.patch.files)
+        if self.host.option("confirm_when_reviewed"):
+            if not reviewed:
+                self.ack.setChecked(False)
+            self.confirm_if_reviewed()
         if len(self._reviewed) == total and not self._all_reviewed_noted:
             self._all_reviewed_noted = True
             if total > 1 and self.status.tone in ("ok", "info"):
+                step = self.apply_button.text().strip()
                 self._status(
-                    f"All {total} files reviewed. Confirm with Alt+R, then apply with Ctrl+Enter.",
+                    f"All {total} files reviewed. Click {step}."
+                    if self.ack.isChecked()
+                    else f"All {total} files reviewed. Tick the box at the bottom right, then click {step}.",
                     "ok",
                 )
+        self.update_next_label()
         self.changed.emit()
+
+    def confirm_if_reviewed(self):
+        """Tick the confirmation for the user once every change was on screen, if they opted in."""
+        if (
+            self.host.option("confirm_when_reviewed")
+            and self.all_reviewed()
+            and self._review_target_matches()
+            and not self._applied
+            and not self._draft_dirty
+            and self._editing is None
+        ):
+            self.ack.setChecked(True)
 
     def _toggle_mark(self):
         if self.review and self._current >= 0:
@@ -1614,6 +1644,20 @@ class ReviewTab(QWidget):
                 "Wrapped to the first file." if direction > 0 else "Wrapped to the last file."
             )
 
+    def _next_label(self) -> str:
+        """Where the Next button leads from here. Mirrors _step_change."""
+        if self.diff.rendered.changes and not self.diff.at_edge(1):
+            return "Next change"
+        rows = self._visible_rows()
+        if self._current in rows and self._current != rows[-1]:
+            return "Next file"
+        return "Next patch" if self.host.next_patch(self) else "Back to start"
+
+    def update_next_label(self):
+        label = self._next_label() if self.review and self.patch else NEXT_LABELS[0]
+        if self.next_change.text().strip() != label:
+            self.next_change.setText(f" {label}")
+
     def start_review(self):
         """Continue here after the previous patch: first unreviewed file, first change."""
         rows = [i for i in self._visible_rows() if i not in self._reviewed] or self._visible_rows()
@@ -1652,9 +1696,12 @@ class ReviewTab(QWidget):
         self.find_text.selectAll()
 
     def _find(self):
-        found = self.diff.find(self.find_text.text())
-        self.find_text.setToolTip("" if found else "No match in either pane")
-        self.find_text.setProperty("missing", not found)
+        text = self.find_text.text()
+        self._show_missing(bool(text) and not self.diff.find(text))
+
+    def _show_missing(self, missing: bool):
+        self.find_text.setToolTip("No match in either pane" if missing else "")
+        self.find_text.setProperty("missing", missing)
         self.find_text.style().unpolish(self.find_text)
         self.find_text.style().polish(self.find_text)
 
@@ -1951,8 +1998,8 @@ class ReviewTab(QWidget):
             self._select_file(row)
             self.diagnostics.appendPlainText(f"Saved an edit of {path} into {target}")
             self._status(
-                f"Saved your edit of {PurePosixPath(path).name} into {target.name}. "
-                "Confirm the review again before applying.",
+                f"Saved your edit of {PurePosixPath(path).name} into {target.name}."
+                + ("" if self.ack.isChecked() else " Confirm the review again before applying."),
                 "ok",
             )
 
@@ -2052,7 +2099,7 @@ class ReviewTab(QWidget):
                 self._status(message, "ok")
                 self.commit(chained=True)
                 return
-            message += " Commit it here with Ctrl+Enter, or with your usual Git client."
+            message += " Click Commit to commit it here, or use your usual Git client."
             self._status(self._with_todo(message), "ok")
             self._chain_end(True)
 
@@ -2192,13 +2239,13 @@ class ReviewTab(QWidget):
             self.commit_panel.show_result(
                 f"Committed {self._commit.short} on {result.branch} and pushed to {result.upstream}."
             )
-            self._status(f"Pushed {result.branch} to {result.upstream}.", "ok")
+            self._status(self._with_todo(f"Pushed {result.branch} to {result.upstream}."), "ok")
             self._chain_end(True)
 
         def failed(error):
             self._push_failed = True
             self.commit_panel.show_problem(str(error), "error")
-            self._status(str(error).splitlines()[0] + " Press Ctrl+Enter to try again.", "error")
+            self._status(str(error).splitlines()[0] + " Click Push to try again.", "error")
             self._chain_end(False)
 
         return self._run(

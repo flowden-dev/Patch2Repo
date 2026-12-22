@@ -1,0 +1,81 @@
+# Getting started
+
+## Install or update
+
+1. Close Patch2Repo if it is open.
+2. Run `Setup-Windows.cmd` in the downloaded repository.
+
+Setup needs Python 3.11 to 3.13 (x64), Git and an internet connection. An update keeps your settings and saved repositories.
+
+## Set it up once
+
+### Add your repositories
+
+Click **Add** and choose a repository folder. Repeat this for each repository you get patches for. From then on, Patch2Repo picks the right one when you open a patch.
+
+### Choose what one click does
+
+Open **Settings** (the sliders icon at the top right) and go to **Commit**. Everything that changes your Git history is off at first. For the shortest route, turn on the first four switches and save.
+
+![The Commit page in Settings with all switches on](images/settings.png)
+
+| Switch | What it does for you |
+| --- | --- |
+| Confirm when all files are reviewed | Ticks the review box after the last change |
+| Commit after apply | Commits with the message that came with the patch |
+| Push after commit | Pushes the branch |
+| Close when done | Closes the patch, then the window after the last patch |
+
+The main button now reads **Apply, commit and push**. The arrow next to it opens the same switches, so you can turn one off for a single patch.
+
+A push needs a branch that is already on the server. Publish a new branch once from your Git client or with `git push -u origin <branch>`.
+
+If you would rather check the commit before it leaves your computer, leave **Push after commit** off. The main button then changes to **Push** after the commit.
+
+## Handle a patch
+
+Right-click the patch, ZIP or folder in Explorer and choose **Open with Patch2Repo**.
+
+![The three steps in the window: Next change, the review box and the main button](images/steps.png)
+
+1. Click **Next change** until every file in the list has a green check. The button tells you when it continues with the next file or the next patch.
+2. The review box ticks itself. If you left that switch off, tick it yourself.
+3. Click **Apply, commit and push**.
+
+With **Close when done** on, the patch closes after the push. It stays open if something went wrong or if its report has a required to-do, such as a database script to run.
+
+A patch with a single change counts as reviewed as soon as it is shown, so the main button is ready right away.
+
+### Several patches in one ZIP
+
+Each patch gets a tab. **Next change** continues into the next tab, so you can review the whole ZIP without touching the tabs. Then click **Apply all** at the top. It follows the same switches: with commit and push on, every patch is applied, committed and pushed in order. It stops at the first problem.
+
+### Change something first
+
+Click **Edit** above the file, correct the result on screen and click **Save to patch**. Your version is written into the patch file. Without automatic confirmation, tick the review box again before you apply.
+
+## When it does not continue
+
+| What you see | What to do |
+| --- | --- |
+| The main button is gray | Review the remaining files, or tick the review box |
+| No repository fits | Add the right one, or apply the earlier patch first if the parts build on each other |
+| Several repositories fit | Pick one in the list or click its green square |
+| It asks before committing | The patch touches files you had already changed. Your changes would be part of the commit |
+| The commit stops for a message | The patch came without one. Type it in the **Commit** tab |
+| The push fails | Your commit is safe on your computer. Publish the branch or pull first, then click **Push** |
+
+**Recovery** at the bottom left opens the folder with the original files from before each apply.
+
+## Shortcuts worth learning
+
+These four cover a whole patch. Hover any button to see its shortcut, or press <kbd>F1</kbd> for the full list.
+
+| Shortcut | Same as |
+| --- | --- |
+| <kbd>F8</kbd> / <kbd>Shift</kbd>+<kbd>F8</kbd> | **Next change** / **Previous** |
+| <kbd>Alt</kbd>+<kbd>R</kbd> | The review box |
+| <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | The main button |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | **Apply all**, then **Commit all** |
+
+The [user guide](user-guide.md) describes everything else.

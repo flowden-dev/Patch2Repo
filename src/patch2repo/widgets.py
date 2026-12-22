@@ -213,6 +213,7 @@ class CodeEditor(QPlainTextEdit):
 
 class DiffView(QWidget):
     visited = Signal(int)
+    moved = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -384,6 +385,7 @@ class DiffView(QWidget):
             editor.set_active(start, end)
         if self.change_index >= 0:
             self.visited.emit(self.change_index)
+        self.moved.emit()
 
     def clear(self, message: str):
         self.show_render(Rendered((), (), (), message))

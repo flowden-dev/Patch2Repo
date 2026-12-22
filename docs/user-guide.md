@@ -1,8 +1,10 @@
 # User guide
 
+New here? The [getting started guide](getting-started.md) covers setup and the usual workflow. This page describes every feature.
+
 ## Open patches
 
-- Right-click a `.patch`, `.diff` or `.mpatch` file, a ZIP archive or a folder in Explorer and choose **Review with Patch2Repo**. Right-clicking the empty space inside a folder works too.
+- Right-click a `.patch`, `.diff` or `.mpatch` file, a ZIP archive or a folder in Explorer and choose **Open with Patch2Repo**. Right-clicking the empty space inside a folder works too.
 - Drop files, ZIP archives or folders onto the window, or press <kbd>Ctrl</kbd>+<kbd>O</kbd> for patches and archives and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> for a folder.
 
 Opening a patch never applies it. Every patch gets its own tab, like in a browser. <kbd>Ctrl</kbd>+<kbd>Tab</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> switch between them, <kbd>Ctrl</kbd>+<kbd>W</kbd> closes one. Opening a patch that is already open switches to its tab. Up to 30 patches can be open at once. You can select several items in Explorer and open them together; they all land in the same window.
@@ -38,9 +40,9 @@ The left pane is your current file, including uncommitted edits. The right pane 
 
 Each pane's scrollbar doubles as a map of the whole file: red marks on the left lane, green on the right, ticks at every tenth of the file. Click a mark to jump there, or drag the thumb by its left edge.
 
-<kbd>F8</kbd> moves to the next change and continues into the next file when the current one is done. When every file of the patch is reviewed, it continues into the next patch that still needs a review. <kbd>Shift</kbd>+<kbd>F8</kbd> goes back. The change you are on is highlighted in the line-number gutter.
+**Next change** (<kbd>F8</kbd>) moves to the next change. At the end of a file it continues into the next file, and when every file is reviewed, into the next patch that still needs a review. The button says where it leads: **Next change**, **Next file**, **Next patch** or **Back to start**. **Previous** (<kbd>Shift</kbd>+<kbd>F8</kbd>) goes back. The change you are on is highlighted in the line-number gutter.
 
-The file list is a checklist. A file is marked reviewed when you have visited each of its changes, or when you click its circle, press <kbd>Space</kbd> in the list or <kbd>Ctrl</kbd>+<kbd>Space</kbd> anywhere. The bar above the list shows progress, and the icon on the patch's tab shows where it stands. Marks are a navigation aid. The **I have reviewed the changes** box (<kbd>Alt</kbd>+<kbd>R</kbd>) is the confirmation Apply needs, and it turns cyan once every file is marked.
+The file list is a checklist. A file is marked reviewed when you have visited each of its changes, or when you click its circle, click **Reviewed**, press <kbd>Space</kbd> in the list or <kbd>Ctrl</kbd>+<kbd>Space</kbd> anywhere. The bar above the list shows progress, and the icon on the patch's tab shows where it stands. Marks are a navigation aid. The **I have reviewed the changes** box (<kbd>Alt</kbd>+<kbd>R</kbd>) is the confirmation Apply needs, and it turns cyan once every file is marked. With **Confirm when all files are reviewed** on, it is ticked for you at that moment and cleared again when you unmark a file.
 
 Other tools above the comparison:
 
@@ -55,9 +57,11 @@ Binary files and files beyond the display limits show their size and SHA-256 has
 
 ## Notes and commit messages
 
+![The Notes tab with a summary, a to-do list and checks](images/notes.png)
+
 If the patch comes with a `__README.html` delivery report that names it, the **Notes** tab shows the report's title, what changed, the to-do list, open issues, checks and the commit message. For a single patch file the report has to sit in the same folder; in a ZIP bundle it sits next to the patches. Reports for other patches are ignored. For `git format-patch` emails, the commit message comes from the email itself.
 
-Required to-do items put a count on the tab. The first one is repeated in the status line after Apply and after the commit.
+Required to-do items put a count on the tab. The first one is repeated in the status line after Apply, the commit and the push.
 
 **Copy commit message** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>) puts the message on the clipboard. After a verified apply it is copied automatically; you can turn that off in **Settings → Commit**.
 
@@ -65,7 +69,7 @@ Required to-do items put a count on the tab. The first one is repeated in the st
 
 Press <kbd>F2</kbd> or **Edit** above a file to change what the file will look like after the patch. The Compare view turns into an editor with the file's full result. <kbd>Ctrl</kbd>+<kbd>S</kbd> saves your version into the patch, <kbd>Esc</kbd> leaves without saving.
 
-On save, Patch2Repo rewrites only that file's section of the patch, checks the new patch against the repository and confirms that it produces exactly your text and leaves every other file as before. The patch file is then overwritten. The old bytes go to `patch-edits` in the data folder first. A patch inside a ZIP bundle is replaced inside the archive, and its copy in `changed-files` is updated too. The review confirmation is cleared, so check the change and confirm again before applying.
+On save, Patch2Repo rewrites only that file's section of the patch, checks the new patch against the repository and confirms that it produces exactly your text and leaves every other file as before. The patch file is then overwritten. The old bytes go to `patch-edits` in the data folder first. A patch inside a ZIP bundle is replaced inside the archive, and its copy in `changed-files` is updated too. The review confirmation is cleared, so check the change and confirm again before applying. With **Confirm when all files are reviewed** on, the edited file counts as reviewed because you wrote it.
 
 Editing works for text files up to 4 MiB in UTF-8, UTF-16 or Windows-1252, with LF or CRLF line endings kept as they were. Deleted, renamed and binary files stay read-only. If the patch file changed on disk since you opened it, nothing is saved.
 
@@ -83,6 +87,8 @@ When another open patch targets the same repository, it is checked again after e
 
 ## Commit and push
 
+![The Commit tab after applying a patch](images/commit.png)
+
 After a verified apply the main button reads **Commit**. <kbd>Ctrl</kbd>+<kbd>Enter</kbd> commits with the message from the **Commit** tab, where you can edit it first. **Use report message** brings back the report's version.
 
 A commit contains only the files of that patch, including deletions and new files. Other staged changes stay staged and other edits stay in the working tree. Before committing, Patch2Repo checks what the commit would contain and asks first when:
@@ -93,23 +99,24 @@ A commit contains only the files of that patch, including deletions and new file
 
 A commit is refused while HEAD is detached, during a merge or rebase, or when Git does not know your name and email yet. If the files already match the last commit, for example because you committed them in another client, nothing is committed. Commit hooks run as usual; when a hook rejects the commit, files Patch2Repo marked for adding are unmarked again.
 
-**Push** sends the branch to its upstream with a plain `git push`. Patch2Repo never forces a push and never creates an upstream. A branch without one has to be published once from your Git client. When the remote has commits you do not have, the push stops and your commit stays local. A failed push can be retried with <kbd>Ctrl</kbd>+<kbd>Enter</kbd>. Git's credential helper handles sign-in; Git Credential Manager may show its sign-in window the first time.
+**Push** sends the branch to its upstream with a plain `git push`. Patch2Repo never forces a push and never creates an upstream. A branch without one has to be published once from your Git client. When the remote has commits you do not have, the push stops and your commit stays local. Click **Push** to retry a failed push. Git's credential helper handles sign-in; Git Credential Manager may show its sign-in window the first time.
 
-The menu next to the main button has three switches, also in **Settings → Commit**:
+The menu next to the main button has four switches, also in **Settings → Commit**. All are off at first:
 
 | Switch | Effect |
 | --- | --- |
-| Commit after apply | One <kbd>Ctrl</kbd>+<kbd>Enter</kbd> applies and commits |
+| Confirm when all files are reviewed | Ticks the review box once every change was on screen |
+| Commit after apply | The main button applies and commits |
 | Push after commit | Pushes right after each commit |
 | Close when done | Closes the patch's tab when its last step succeeded, and the window when no patches are left |
 
-Errors, refused commits and failed pushes always keep the tab open.
+Errors, refused commits and failed pushes always keep the tab open. So does a required to-do item from the report. When a bundle has several patches, only its last open tab stays for the reminder.
 
 ## Several patches at once
 
 With two or more tabs open, **Apply all** and **Commit all** appear in the header.
 
-**Apply all** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>) applies every patch whose review you confirmed, in tab order, and commits each one too when **Commit after apply** is on. It stops at the first problem and tells you where. A patch whose files were changed by an earlier one in the same run is skipped and needs a new review.
+**Apply all** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>) applies every patch whose review you confirmed, in tab order, and commits or pushes each one too when those switches are on. It stops at the first problem and tells you where. A patch whose files were changed by an earlier one in the same run is skipped and needs a new review.
 
 **Commit all** commits every applied patch with its own message, across all repositories, in tab order. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> does this when nothing is left to apply.
 
@@ -125,6 +132,12 @@ Before every write the app saves a ZIP in `%LOCALAPPDATA%\Patch2Repo\backups`. *
 
 A `before_sha256` of `null` means the file did not exist; an `after_sha256` of `null` means the patch deletes it. To recover by hand, save any edits made since, compare the current files with the manifest's after hashes, and copy the needed originals back. There is no automatic restore, because it could overwrite newer work. ZIPs stay until you delete them and may contain private source.
 
+## Keyboard shortcuts
+
+<kbd>F1</kbd> opens this window. The three steps at the top are all a patch needs.
+
+![The keyboard shortcuts window](images/shortcuts.png)
+
 ## Settings
 
 **Settings** (<kbd>Ctrl</kbd>+<kbd>,</kbd>) has four pages.
@@ -135,7 +148,7 @@ A `before_sha256` of `null` means the file did not exist; an `after_sha256` of `
 
 **Repositories** lists the saved repositories. **Forget missing folders** cleans up repositories that were moved or deleted. Forgetting a repository never touches its files.
 
-**System** controls the Explorer menu and shows the data folder. Tick where **Review with Patch2Repo** should appear: patch files, ZIP archives, folders. When the menu is installed, saving applies the change right away. **Install / repair** registers the ticked entries again and **Remove menu** removes them all. **Open data folder** opens the folder with settings, recovery copies and the log.
+**System** controls the Explorer menu and shows the data folder. Tick where **Open with Patch2Repo** should appear: patch files, ZIP archives, folders. When the menu is installed, saving applies the change right away. **Install / repair** registers the ticked entries again and **Remove menu** removes them all. **Open data folder** opens the folder with settings, recovery copies and the log.
 
 ## Updating and removing
 

@@ -43,7 +43,7 @@ registry paths and temporary Start menu shortcut locations, never production
 keys or shortcuts. The single-instance process test is skipped only when a
 host's sandbox forbids Unix-domain sockets.
 
-`python scripts/demo.py` renders the README images in `docs/images` at 2x scale from
+`python scripts/demo.py` renders the documentation images in `docs/images` at 2x scale from
 synthetic disposable repositories. It never opens a real repository. The images show
 the actual Qt application; the displayed `C:\dev\…` paths are demonstration labels.
 
@@ -99,7 +99,8 @@ Before announcing a Windows release, check on Windows 10 x64:
 12. On a machine with only Visual Studio's Git, confirm Git is found and Settings shows its version
 13. Open in editor with Auto, Visual Studio, VS Code and Notepad++ (installer, portable copy chosen
     with Browse); run `Uninstall-Windows.cmd` with the app open and closed
-14. Toggle the patch file, ZIP and folder menu entries in Settings; check Explorer after each save
+14. Confirm the Explorer entry reads Open with Patch2Repo on patch files, ZIP archives and folders;
+    toggle each entry in Settings and check Explorer after each save
 15. Update over a Patch to Repo 1.1 installation; confirm saved repositories and recovery copies
     moved, the old menu entry is gone and only one menu entry is shown
 16. Commit and push to a GitHub repository through Git Credential Manager, once signed in and
@@ -114,6 +115,10 @@ On Windows, compare long lines and scroll each horizontal scrollbar while the
 window stays focused: both text panes must move immediately. Repeat vertically
 and with unequal line lengths. At 100%, 125% and 150% scaling, confirm that the
 footer remains readable and review confirmation is next to Apply.
+
+Click Next change repeatedly without moving the mouse: the button must stay in place while
+its label changes. Turn on all four switches in Settings, review a disposable patch and
+confirm that nothing is written before the main button is clicked.
 
 Toggle Close when done, restart and confirm it is remembered. A verified
 apply (and commit, when Commit after apply is on) closes the tab when enabled; a

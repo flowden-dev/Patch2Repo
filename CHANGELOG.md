@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.3.0 (2026-12-22)
+
+### Added
+
+- Labeled Previous and Next buttons above the comparison. Next says whether it leads to the next change, file or patch
+- Confirm when all files are reviewed: an optional switch that ticks the review box after the last change, so one click can apply, commit and push
+- Settings show what the main button will do with the chosen switches
+- A getting started guide
+
+### Changed
+
+- The Explorer entry is Open with Patch2Repo for patch files, ZIP archives and folders. Run setup again to update it
+- The keyboard shortcuts window starts with the three steps every patch needs and lists the rest in aligned rows
+- Edit comes before Reviewed above the comparison
+- Settings and the menu next to the main button use the same names for the same switches
+- Status messages name the button to click
+- Close when done keeps the last patch of a report open while the report has required to-do items
+- Shorter README
+
+### Fixed
+
+- The clear icon in the search fields and the close icon on patch tabs were off center
+- The main button showed "commit _push" instead of "commit & push"
+- A search field stayed red after its text was cleared
+- Required to-do items were not repeated after a push
+
 ## 1.2.0 (2026-12-22)
 
 Patch to Repo is now called Patch2Repo.

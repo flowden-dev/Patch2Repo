@@ -89,6 +89,7 @@ KEYS = {
     "help": "F1",
 }
 OPTIONS = (
+    ("confirm_when_reviewed", "Confirm when all files are reviewed", False),
     ("commit_after_apply", "Commit after apply", False),
     ("push_after_commit", "Push after commit", False),
     ("close_after_apply", "Close when done", False),
@@ -169,6 +170,7 @@ class MainWindow(QMainWindow):
         if text:
             button.setText(f" {text}")
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            button.setProperty("labelled", True)
         button.setToolTip(tip)
         button.setAccessibleName(tip.split(" · ")[0])
         button.setObjectName(object_name)
@@ -416,6 +418,9 @@ class MainWindow(QMainWindow):
             self._update_chrome()
         else:
             self._update_batch_buttons()
+            current = self.current_tab()
+            if current is not None:
+                current.update_next_label()
 
     def _update_chrome(self):
         tab = self.current_tab()
@@ -443,8 +448,13 @@ class MainWindow(QMainWindow):
         self.apply_all_button.setEnabled(bool(ready) and not running)
         self.commit_all_button.setEnabled(bool(commits) and not running)
         ready_names = [t.title() for t in tabs if t.ready_to_apply()]
+        steps = "Apply"
+        if self.option("commit_after_apply"):
+            steps = (
+                "Apply, commit and push" if self.option("push_after_commit") else "Apply and commit"
+            )
         self.apply_all_button.setToolTip(
-            f"Apply every reviewed patch in tab order · {KEYS['apply_all']}"
+            f"{steps} every reviewed patch in tab order · {KEYS['apply_all']}"
             + ("\n" + "\n".join(ready_names[:10]) if ready_names else "")
         )
         self.commit_all_button.setToolTip(
@@ -499,6 +509,7 @@ class MainWindow(QMainWindow):
         self._option_actions[key].blockSignals(False)
         for tab in self.tabs():
             tab._controls()
+            tab.confirm_if_reviewed()
         self._update_batch_buttons()
 
     def apply_view_settings(self, tab):
@@ -608,22 +619,30 @@ class MainWindow(QMainWindow):
                 return other.title()
         return ""
 
-    def continue_review(self, tab) -> bool:
-        """F8 past the last change of a fully reviewed patch moves to the next patch."""
-        if not tab.all_reviewed():
-            return False
+    def next_patch(self, tab):
+        """The patch to continue with once every file of this one is reviewed."""
         tabs = self.tabs()
-        if tab not in tabs or len(tabs) < 2:
-            return False
+        if tab not in tabs or not tab.all_reviewed():
+            return None
         start = tabs.index(tab)
-        for offset in range(1, len(tabs)):
-            other = tabs[(start + offset) % len(tabs)]
-            if other.review and not other._applied and not other.all_reviewed():
-                self.select_tab(other)
-                other.start_review()
-                other._status(f"Continued from {tab.title()}. F8 walks through this patch.", "info")
-                return True
-        return False
+        return next(
+            (
+                other
+                for other in tabs[start + 1 :] + tabs[:start]
+                if other.review and not other._applied and not other.all_reviewed()
+            ),
+            None,
+        )
+
+    def continue_review(self, tab) -> bool:
+        """The next step past the last change of a reviewed patch opens the next patch."""
+        other = self.next_patch(tab)
+        if other is None:
+            return False
+        self.select_tab(other)
+        other.start_review()
+        other._status(f"{tab.title()} is reviewed. Continuing here.", "info")
+        return True
 
     # batch apply and commit
 
@@ -753,8 +772,18 @@ class MainWindow(QMainWindow):
                 and tab.finished()
                 and not tab.busy()
                 and tab.status.tone in ("ok", "info")
+                and not self._holds_reminder(tab)
             ):
                 self.close_tab(tab, done=True)
+
+    def _holds_reminder(self, tab) -> bool:
+        """The last open patch of a report with required to-do items stays open to show them."""
+        if not tab.notes or not tab.notes.required:
+            return False
+        return not any(
+            other is not tab and other.notes and other.notes.todo == tab.notes.todo
+            for other in self.tabs()
+        )
 
     # opening
 
@@ -1055,7 +1084,7 @@ class MainWindow(QMainWindow):
 
         def done(warnings):
             if install:
-                message = "Explorer menu installed. Right-click a patch, a ZIP or a folder and choose Review with Patch2Repo."
+                message = "Explorer menu installed. Right-click a patch, a ZIP or a folder and choose Open with Patch2Repo."
                 if warnings:
                     message += " " + " ".join(warnings)
                 self._status(message, "warn" if warnings else "ok")
@@ -1075,63 +1104,86 @@ class MainWindow(QMainWindow):
 
         self._run("Updating Explorer integration…", work, done)
 
-    def shortcut_groups(self):
-        return [
+    def shortcut_steps(self):
+        """(icon, title, detail, keys) for the steps every patch goes through."""
+        confirm = (
+            "Automatic after the last change."
+            if self.option("confirm_when_reviewed")
+            else "Ticks the box next to Apply."
+        )
+        apply = "Press again to commit, then push."
+        if self.option("commit_after_apply"):
+            apply = (
+                "Commits and pushes too." if self.option("push_after_commit") else "Commits too."
+            )
+        return (
             (
-                "Review",
-                [
+                "chevron-down",
+                "Next change",
+                "Continues in the next file.",
+                KEYS["next_change"],
+            ),
+            ("check-circle", "Confirm", confirm, KEYS["confirm"]),
+            ("bolt", "Apply", apply, KEYS["apply"]),
+        )
+
+    def shortcut_columns(self):
+        """Two columns of (title, rows); each row is (icon, action, keys)."""
+        return (
+            (
+                (
+                    "Review",
                     (
-                        f"{KEYS['next_change']} / {KEYS['prev_change']}",
-                        "Next or previous change, across files and patches",
+                        ("chevron-up", "Previous change", KEYS["prev_change"]),
+                        ("chevrons-down", "Next file", KEYS["next_file"]),
+                        ("chevrons-up", "Previous file", KEYS["prev_file"]),
+                        ("check-circle", "Mark file reviewed", KEYS["mark"]),
+                        ("search", "Find in code", KEYS["find"]),
+                        ("filter", "Filter files", KEYS["goto_file"]),
+                        ("pilcrow", "Show spaces and tabs", KEYS["whitespace"]),
+                        ("columns", "Switch view", "Ctrl+1…5"),
                     ),
-                    (f"{KEYS['next_file']} / {KEYS['prev_file']}", "Next or previous file"),
-                    (KEYS["mark"], "Mark the file reviewed"),
-                    (KEYS["find"], "Find in code"),
-                    (KEYS["goto_file"], "Filter and go to a file"),
-                    (KEYS["whitespace"], "Show spaces and tabs"),
+                ),
+                (
+                    "Selected file",
                     (
-                        f"{KEYS['edit_result']} / {KEYS['save_edit']}",
-                        "Edit a file's result, save it into the patch",
+                        ("edit", "Edit the result", KEYS["edit_result"]),
+                        ("save", "Save the edit", KEYS["save_edit"]),
+                        ("code", "Open in editor", KEYS["editor"]),
+                        ("folder-search", "Show in Explorer", KEYS["reveal"]),
                     ),
-                    ("Ctrl+1 / Ctrl+5", "Compare, Patch, Notes, Commit, Log"),
-                ],
+                ),
             ),
             (
-                "Apply and commit",
-                [
-                    (KEYS["confirm"], "Confirm the review"),
-                    ("Ctrl+Enter", "Next step: apply, commit, push"),
-                    ("Ctrl+Shift+Enter", "Apply or commit all patches"),
-                    (KEYS["copy_commit"], "Copy the commit message"),
-                ],
+                (
+                    "Patches",
+                    (
+                        ("chevron-right", "Next patch", KEYS["next_tab"]),
+                        ("chevron-left", "Previous patch", KEYS["prev_tab"]),
+                        ("layers", "Apply or commit all", KEYS["apply_all"]),
+                        ("commit", "Copy commit message", KEYS["copy_commit"]),
+                        ("folder-open", "Open patches or a ZIP", KEYS["open"]),
+                        ("folder", "Open a folder", KEYS["open_folder"]),
+                        ("save", "Save a copy", KEYS["save_copy"]),
+                        ("x", "Close patch", KEYS["close_tab"]),
+                    ),
+                ),
+                (
+                    "Repository and app",
+                    (
+                        ("scan", "Scan saved repositories", KEYS["scan"]),
+                        ("shield-check", "Check again", KEYS["check"]),
+                        ("sliders", "Settings", KEYS["settings"]),
+                        ("keyboard", "This window", KEYS["help"]),
+                    ),
+                ),
             ),
-            (
-                "Patches",
-                [
-                    (KEYS["open"], "Open patches or a ZIP"),
-                    (KEYS["open_folder"], "Open a folder of patches"),
-                    (f"{KEYS['next_tab']} / {KEYS['prev_tab']}", "Next or previous patch"),
-                    (KEYS["close_tab"], "Close the patch"),
-                    (KEYS["save_copy"], "Save a copy of the patch"),
-                ],
-            ),
-            (
-                "Repositories and files",
-                [
-                    (KEYS["scan"], "Scan saved repositories"),
-                    (KEYS["check"], "Check again"),
-                    (KEYS["editor"], "Open the file in your editor"),
-                    (KEYS["reveal"], "Show the file in Explorer"),
-                    (KEYS["settings"], "Settings"),
-                    (KEYS["help"], "This list"),
-                ],
-            ),
-        ]
+        )
 
     def help(self):
         from .dialogs import ShortcutsDialog
 
-        dialog = ShortcutsDialog(self, self.shortcut_groups())
+        dialog = ShortcutsDialog(self, self.shortcut_steps(), self.shortcut_columns())
         dialog.exec()
         dialog.deleteLater()
 

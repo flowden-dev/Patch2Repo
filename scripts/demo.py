@@ -1,4 +1,4 @@
-"""Render README screenshots of the real UI against disposable sample repositories.
+"""Render the documentation screenshots of the real UI against disposable sample repositories.
 
 Usage: python scripts/demo.py [output-folder]   (default: docs/images)
 """
@@ -15,12 +15,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_SCALE_FACTOR", "2")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QApplication
 
 from patch2repo.app import configure
-from patch2repo.components import ROLE_LABEL
+from patch2repo.components import ROLE_LABEL, mono
+from patch2repo.dialogs import SettingsDialog, ShortcutsDialog
 from patch2repo.storage import Store
+from patch2repo.theme import C
 from patch2repo.window import TAB_COMMIT, TAB_NOTES, MainWindow
 
 FILES = {
@@ -291,6 +294,12 @@ REPORT = {
     ],
 }
 
+ONE_CLICK = (
+    "confirm_when_reviewed",
+    "commit_after_apply",
+    "push_after_commit",
+    "close_after_apply",
+)
 OTHER_REPOS = ("game-tools", "notes-cli", "shader-lab", "dotfiles", "build-scripts")
 
 
@@ -377,12 +386,48 @@ def main():
                     tab.repos.setItemData(i, f"C:\\dev\\{path.name}", ROLE_LABEL)
                 tab.repos.update()
 
-        def save(name):
+        def save(name, widget=window):
             label_paths()
             QApplication.processEvents()
             target = output / name
-            window.grab().save(str(target))
+            widget.grab().save(str(target))
             shots.append(target)
+
+        def save_steps(name, tab):
+            """The window with a number on each control of the usual workflow."""
+            label_paths()
+            QApplication.processEvents()
+            image = window.grab()
+            painter = QPainter(image)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setFont(mono(12, True))
+            anchors = (
+                tab.next_change.mapTo(window, tab.next_change.rect().topRight()),
+                tab.ack.mapTo(window, QPoint(-18, tab.ack.height() // 2)),
+                tab.apply_button.mapTo(window, tab.apply_button.rect().topRight()),
+            )
+            for number, center in enumerate(anchors, 1):
+                badge = QRectF(center.x() - 13, center.y() - 13, 26, 26)
+                painter.setPen(QColor(C.VOID))
+                painter.setBrush(QColor(C.AMBER))
+                painter.drawEllipse(badge)
+                painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, str(number))
+            painter.end()
+            target = output / name
+            image.save(str(target))
+            shots.append(target)
+
+        def save_dialogs():
+            shortcuts = ShortcutsDialog(window, window.shortcut_steps(), window.shortcut_columns())
+            shortcuts.show()
+            save("shortcuts.png", shortcuts)
+            shortcuts.close()
+            settings = SettingsDialog(window, "Commit")
+            for key in ONE_CLICK:
+                settings.options[key].setChecked(True)
+            settings.show()
+            save("settings.png", settings)
+            settings.close()
 
         def tick():
             tabs = window.tabs()
@@ -403,15 +448,19 @@ def main():
                 hub.set_page(TAB_NOTES)
                 save("notes.png")
                 hub.set_page(0)
+                for key in ONE_CLICK:
+                    window.set_option(key, True)
                 for tab in tabs:
                     for i in range(len(tab.patch.files)):
                         tab._set_reviewed(i, True)
-                    tab.ack.setChecked(True)
                 files = hub.patch.files
                 hub._select_file(next(i for i, c in enumerate(files) if c.path.endswith(".cpp")))
                 state["step"] = 2
             elif step == 2:
-                save("ready.png")
+                save_steps("steps.png", hub)
+                for key in ONE_CLICK:
+                    window.set_option(key, False)
+                save_dialogs()
                 window.select_tab(packs)
                 packs.apply()
                 state["step"] = 3
@@ -427,7 +476,7 @@ def main():
         timer.start(120)
         QTimer.singleShot(40000, app.quit)
         app.exec()
-    if len(shots) < 4:
+    if len(shots) < 6:
         print("Screenshot capture did not complete.", file=sys.stderr)
         return 1
     for shot in shots:

@@ -5,6 +5,16 @@ the syntax highlighting. The Git engine is independent of the UI.
 
 ## Review lifecycle
 
+```mermaid
+flowchart LR
+    open["Patch, ZIP<br>or folder"] --> find["Find the repository<br>git apply --check"]
+    find --> preview["Preview in a<br>temporary work tree"]
+    preview --> review["Review<br>every change"]
+    review --> apply["Apply<br>recheck, recovery ZIP,<br>verify bytes"]
+    apply --> commit["Commit<br>only the patch's files"]
+    commit -.-> push["Push<br>(optional)"]
+```
+
 1. Expand what the user opened into patches: a file, the patches inside a ZIP
    archive (read in memory, never extracted) or the shallowest patches in a folder.
    Read each one as a bounded immutable byte string. Validate every path and compare
@@ -102,7 +112,9 @@ prefetched into the eight-entry cache, so F8 across files is usually instant.
 
 Review progress is per file: a file counts as reviewed when every change block has
 been shown or the user marks it. Progress resets on every check, patch load and
-settings change. It never enables Apply by itself; only the acknowledgment box does.
+settings change. Apply needs the acknowledgment box. The user ticks it, or the opt-in
+Confirm when all files are reviewed switch ticks it once every file is marked. Nothing
+is written before the user clicks Apply or presses its shortcut.
 
 Notes are read once when a patch file is opened. A `__README.html` next to the
 patch is used only when its embedded report names the patch file. Report text is
@@ -145,9 +157,10 @@ blocking on Qt scrollbars. Qt's own viewport scroll and repaint notifications
 must run for both horizontal and vertical movement. Clamping the shorter pane
 does not feed its value back into the longer pane.
 
-The commit, push and close options are persisted immediately and roll back on save
+The confirm, commit, push and close options are persisted immediately and roll back on save
 failure. Close when done removes a tab only after its whole chain succeeded and the
-tab is idle, and closes the window only when no tabs or loads remain.
+tab is idle, and closes the window only when no tabs or loads remain. The last open
+patch of a report with required to-do items stays open to show them.
 
 ## Change overview and counts
 

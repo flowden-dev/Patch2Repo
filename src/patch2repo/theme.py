@@ -142,6 +142,7 @@ QFrame#status[tone="error"] QLabel#statusTag {{ color: {C.REMOVED}; }}
 
 QPushButton, QToolButton {{ background: {C.RAISED}; color: {C.TEXT}; border: 1px solid {C.LINE}; border-radius: 4px; padding: 5px 11px; min-height: 18px; }}
 QToolButton {{ padding: 5px 7px; }}
+QToolButton[labelled="true"] {{ padding: 5px 3px 5px 9px; }}
 QPushButton:hover, QToolButton:hover {{ background: {C.HOVER}; border-color: {C.LINE_STRONG}; }}
 QPushButton:pressed, QToolButton:pressed {{ background: {C.PANEL}; }}
 QPushButton:focus, QToolButton:focus {{ border-color: {C.SIGNAL_LINE}; }}
@@ -152,6 +153,10 @@ QToolButton#ghost, QPushButton#ghost {{ background: transparent; border-color: t
 QToolButton#ghost:hover, QPushButton#ghost:hover {{ background: {C.RAISED}; border-color: {C.LINE}; }}
 QToolButton#ghost:checked {{ background: {C.SIGNAL_SOFT}; border-color: {C.SIGNAL_LINE}; }}
 QToolButton#ghost:disabled, QPushButton#ghost:disabled {{ background: transparent; border-color: transparent; }}
+QToolButton#stepNext {{ color: {C.SIGNAL}; background: {C.SIGNAL_SOFT}; border-color: {C.SIGNAL_LINE}; font-weight: 600; }}
+QToolButton#stepNext:hover {{ background: #133746; }}
+QToolButton#stepNext:pressed {{ background: {C.PANEL}; }}
+QToolButton#stepNext:disabled {{ color: {C.FAINT}; background: {C.PANEL}; border-color: {C.LINE}; }}
 QPushButton#queue {{ color: {C.AMBER}; border-color: #6a4c18; background: {C.AMBER_SOFT}; font-family: {m}; font-weight: 700; }}
 QPushButton#queue:hover {{ background: #3a2c14; }}
 QPushButton#primary {{ background: {C.SIGNAL}; color: {C.VOID}; border: 1px solid #8cefff; font-family: {m}; font-size: 10pt; font-weight: 700; padding: 8px 22px; }}
@@ -172,6 +177,7 @@ QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border-color: {C.SIGNAL_LINE
 QLineEdit:disabled, QComboBox:disabled {{ color: {C.FAINT}; background: {C.PANEL}; }}
 QLineEdit#search {{ font-family: {m}; padding: 0 6px; min-height: 28px; }}
 QLineEdit#search[missing="true"] {{ border-color: {C.REMOVED}; }}
+QLineEdit QToolButton {{ background: transparent; border: 0; padding: 0; min-height: 0; }}
 QComboBox::drop-down {{ border: 0; width: 22px; }}
 QComboBox::down-arrow {{ image: url("{_asset("chevron.svg")}"); width: 12px; height: 12px; }}
 QComboBox QAbstractItemView {{ background: {C.PANEL}; border: 1px solid {C.LINE_STRONG}; selection-background-color: {C.HOVER}; outline: 0; padding: 4px; }}
@@ -208,7 +214,7 @@ QTabBar#patches {{ background: transparent; }}
 QTabBar#patches::tab {{ font-family: {m}; font-size: 9pt; color: {C.DIM}; background: transparent; border: 1px solid transparent; border-bottom: 0; border-top-left-radius: 5px; border-top-right-radius: 5px; padding: 8px 8px 10px 10px; margin: 6px 2px 0 0; min-width: 60px; max-width: 260px; }}
 QTabBar#patches::tab:selected {{ color: {C.TEXT}; background: {C.VOID}; border-color: {C.LINE}; border-top: 2px solid {C.SIGNAL}; }}
 QTabBar#patches::tab:hover:!selected {{ color: {C.TEXT}; background: {C.RAISED}; }}
-QTabBar#patches::close-button {{ image: url("{_asset("close.svg")}"); subcontrol-position: right; width: 12px; height: 12px; margin-left: 4px; }}
+QTabBar#patches::close-button {{ image: url("{_asset("close.svg")}"); subcontrol-position: right; width: 12px; height: 12px; margin: 5px 0 0 4px; }}
 QTabBar#patches::close-button:hover {{ background: {C.HOVER}; border-radius: 3px; }}
 QTabBar#patches QToolButton {{ background: {C.PANEL}; border: 0; padding: 0 2px; }}
 
@@ -252,10 +258,16 @@ QScrollArea {{ border: 0; background: transparent; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QFrame#card {{ background: {C.PANEL}; border: 1px solid {C.LINE}; border-radius: 6px; }}
 QFrame#card QLabel {{ background: transparent; }}
+QFrame#card QWidget#shortcutRow {{ background: transparent; }}
+QFrame#card QWidget#shortcutRow QWidget, QFrame#stepCard QWidget {{ background: transparent; }}
+QFrame#stepCard {{ background: {C.SIGNAL_SOFT}; border: 1px solid {C.SIGNAL_LINE}; border-radius: 6px; }}
+QLabel#stepTitle {{ font-size: 10.5pt; font-weight: 600; }}
+QLabel#stepNumber {{ font-family: {m}; font-size: 10.5pt; font-weight: 700; color: {C.SIGNAL}; }}
 QFrame#rule {{ background: {C.LINE}; max-height: 1px; min-height: 1px; border: 0; }}
 QLabel#cardTitle {{ font-weight: 600; color: {C.TEXT}; }}
 QLabel#bigTitle {{ font-size: 14pt; font-weight: 600; }}
 QLabel#keycap {{ font-family: {m}; font-size: 8.5pt; color: {C.TEXT}; background: {C.RAISED}; border: 1px solid {C.LINE_STRONG}; border-bottom: 2px solid {C.LINE_STRONG}; border-radius: 4px; padding: 2px 7px; }}
+QFrame#card QWidget#shortcutRow QLabel#keycap, QFrame#stepCard QLabel#keycap {{ background: {C.RAISED}; }}
 QLabel#link {{ color: {C.SIGNAL}; }}
 QDialogButtonBox QPushButton {{ min-width: 80px; }}
 """

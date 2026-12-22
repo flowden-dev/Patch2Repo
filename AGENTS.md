@@ -10,6 +10,8 @@ Required invariants:
 - Never partially apply or auto-reverse
 - Compare the exact immutable patch and before/after files the user reviewed
 - Never apply after stale review, failed checks or unresolved ambiguity
+- Apply always needs a user action; the review box is ticked automatically only when the
+  user turned that on and every file is reviewed
 - Bind Apply to the selected repository; invalidate review on every target change
 - Ask before committing files with local edits from before the patch or edits after Apply
 - A write to a repository waits for other tabs' jobs on it; recheck other tabs afterwards

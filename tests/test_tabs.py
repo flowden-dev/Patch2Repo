@@ -155,7 +155,7 @@ def test_apply_commit_and_push_in_one_step(qtbot, tmp_path, repo, patch):
     window.set_option("commit_after_apply", True)
     window.set_option("push_after_commit", True)
     tab.commit_panel.editor.setPlainText("Return two")
-    assert tab.apply_button.text().strip() == "Apply, commit & push"
+    assert tab.apply_button.text().strip() == "Apply, commit and push"
     tab.ack.setChecked(True)
     window.primary()
     qtbot.waitUntil(lambda: tab.stage == "pushed" and tab.idle(), timeout=15000)
@@ -264,7 +264,7 @@ def test_f8_continues_into_the_next_patch(qtbot, two):
     assert first.all_reviewed()
     first._step_change(1)
     assert window.current_tab() is second
-    assert "Continued from 02-beta.patch" in second.status_label.text()
+    assert "02-beta.patch is reviewed" in second.status_label.text()
 
 
 def test_close_tab_and_drafts_ask_first(qtbot, two, monkeypatch):
@@ -312,7 +312,7 @@ def test_about_and_shortcuts_need_no_close_button(qtbot, tmp_path, repo, patch):
     labels = [b.text().strip() for b in about.findChildren(QPushButton)]
     assert labels == ["GitHub"]
     assert not any("Review a Git patch" in label.text() for label in about.findChildren(QLabel))
-    shortcuts = ShortcutsDialog(window, window.shortcut_groups())
+    shortcuts = ShortcutsDialog(window, window.shortcut_steps(), window.shortcut_columns())
     qtbot.addWidget(shortcuts)
     assert not shortcuts.findChildren(QDialogButtonBox)
     settings = SettingsDialog(window, "System")

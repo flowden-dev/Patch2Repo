@@ -114,9 +114,9 @@ def test_primary_label_follows_commit_options(qtbot, tmp_path, repo, patch):
     tab.commit_panel.editor.setPlainText("Return two")
     assert tab.apply_button.text().strip() == "Apply patch"
     window.set_option("commit_after_apply", True)
-    assert tab.apply_button.text().strip() == "Apply & commit"
+    assert tab.apply_button.text().strip() == "Apply and commit"
     window.set_option("push_after_commit", True)
-    assert tab.apply_button.text().strip() == "Apply, commit & push"
+    assert tab.apply_button.text().strip() == "Apply, commit and push"
     tab.commit_panel.editor.setPlainText("")
     assert tab.apply_button.text().strip() == "Apply patch"
 

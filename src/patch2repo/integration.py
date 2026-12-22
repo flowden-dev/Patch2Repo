@@ -23,11 +23,7 @@ KIND_LABELS = {
     "archives": "ZIP archives",
     "folders": "Folders, and the empty space inside a folder",
 }
-MENU_TEXT = {
-    "files": "Review with Patch2Repo",
-    "archives": "Review patches with Patch2Repo",
-    "folders": "Review patches with Patch2Repo",
-}
+MENU_TEXT = "Open with Patch2Repo"
 SHORTCUT_FOLDER = "Patch2Repo"
 LEGACY_SHORTCUT_FOLDER = "Patch to Repo"
 
@@ -187,7 +183,7 @@ def _write(verb: Verb, arguments: list[str], icon: str) -> None:
     flags = winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY
     command = launch_command(arguments, verb.placeholder)
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, verb.key, 0, flags) as key:
-        winreg.SetValueEx(key, "MUIVerb", 0, winreg.REG_SZ, MENU_TEXT[verb.kind])
+        winreg.SetValueEx(key, "MUIVerb", 0, winreg.REG_SZ, MENU_TEXT)
         winreg.SetValueEx(key, "Icon", 0, winreg.REG_SZ, icon)
         # one process per selected item; they hand their paths to the open window
         winreg.SetValueEx(key, "MultiSelectModel", 0, winreg.REG_SZ, "Document")

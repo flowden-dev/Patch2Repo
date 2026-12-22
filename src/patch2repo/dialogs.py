@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import platform
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFontComboBox,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -30,13 +32,53 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__, icons
-from .components import app_pixmap, icon_label, rule
+from .components import app_pixmap, icon_label, primary_text, rule
 from .desktop import DETECTED, LABELS, PRESETS, resolve_editor
 from .integration import KIND_LABELS, KINDS
 from .theme import MONO_FAMILY, C
 
 REPOSITORY_URL = "https://github.com/flowden-dev/Patch2Repo"
 PAGES = ("General", "Commit", "Repositories", "System")
+OPTION_GROUPS = (
+    (
+        "Before apply",
+        "check-circle",
+        (
+            (
+                "confirm_when_reviewed",
+                "Confirm when all files are reviewed",
+                "Ticks the review box once every change was on screen. Apply still needs your click.",
+            ),
+        ),
+    ),
+    (
+        "After apply",
+        "commit",
+        (
+            (
+                "commit_after_apply",
+                "Commit after apply",
+                "Uses the message from the Commit tab and includes only the patch's files.",
+            ),
+            (
+                "push_after_commit",
+                "Push after commit",
+                "Runs a plain git push to the branch's upstream. Never forces.",
+            ),
+            (
+                "close_after_apply",
+                "Close when done",
+                "Closes the patch, and the window after the last one. Errors and required "
+                "to-dos keep it open.",
+            ),
+            (
+                "copy_commit_on_apply",
+                "Copy the commit message after apply",
+                "For committing in another Git client.",
+            ),
+        ),
+    ),
+)
 
 
 def _heading(text: str, icon_name: str) -> QWidget:
@@ -85,7 +127,7 @@ class SettingsDialog(QDialog):
         self.window = window
         store = window.store
         self.setWindowTitle("Settings")
-        self.setMinimumWidth(680)
+        self.setMinimumWidth(700)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(8, 10, 8, 14)
         outer.setSpacing(10)
@@ -156,46 +198,23 @@ class SettingsDialog(QDialog):
         self.pages.addTab(general, icons.icon("sliders"), "General")
 
         commit, layout = _page()
-        layout.addWidget(_heading("After apply", "commit"))
         self.options = {}
-        for key, text, detail in (
-            (
-                "commit_after_apply",
-                "Commit right after applying",
-                "Uses the message from the Commit tab. Only the patch's files are committed.",
-            ),
-            (
-                "push_after_commit",
-                "Push after committing",
-                "Pushes the branch to its upstream with git push. Never forces and never "
-                "creates an upstream.",
-            ),
-            (
-                "close_after_apply",
-                "Close the patch when it is done",
-                "Closes the tab after a verified apply, commit and push, and closes the window "
-                "when no patches are left. Errors keep the patch open.",
-            ),
-            (
-                "copy_commit_on_apply",
-                "Copy the commit message to the clipboard after applying",
-                "Handy when you commit with another Git client.",
-            ),
-        ):
-            box = QCheckBox(text)
-            default = key == "copy_commit_on_apply"
-            box.setChecked(store.get(key, default) is True)
-            layout.addWidget(box)
-            hint = _note(detail)
-            hint.setContentsMargins(24, 0, 0, 4)
-            layout.addWidget(hint)
-            self.options[key] = box
-        layout.addWidget(
-            _note(
-                "The same switches are in the menu next to the Apply button.",
-                "dim",
-            )
-        )
+        for title, icon_name, switches in OPTION_GROUPS:
+            layout.addWidget(_heading(title, icon_name))
+            for key, text, detail in switches:
+                box = QCheckBox(text)
+                box.setChecked(store.get(key, key == "copy_commit_on_apply") is True)
+                box.toggled.connect(self._options_changed)
+                layout.addWidget(box)
+                hint = _note(detail)
+                hint.setContentsMargins(24, 0, 0, 4)
+                layout.addWidget(hint)
+                self.options[key] = box
+        layout.addWidget(rule())
+        self.options_summary = _note("", "dim")
+        self.options_summary.setTextFormat(Qt.TextFormat.RichText)
+        layout.addWidget(self.options_summary)
+        self._options_changed()
         layout.addStretch()
         self.pages.addTab(commit, icons.icon("commit"), "Commit")
 
@@ -223,7 +242,7 @@ class SettingsDialog(QDialog):
         system, layout = _page()
         layout.addWidget(_heading("Explorer context menu", "plug"))
         state, detail = window.integration_state()
-        layout.addWidget(_note("Show Review with Patch2Repo when you right-click:", "dim"))
+        layout.addWidget(_note("Show Open with Patch2Repo when you right-click:", "dim"))
         self.menu_kinds = {}
         chosen = window.menu_kinds()
         for kind in KINDS:
@@ -278,6 +297,14 @@ class SettingsDialog(QDialog):
         if page in PAGES:
             self.pages.setCurrentIndex(PAGES.index(page))
         self._editor_selected()
+
+    def _options_changed(self, *_):
+        chosen = {key: box.isChecked() for key, box in self.options.items()}
+        step = primary_text(chosen["commit_after_apply"], chosen["push_after_commit"])
+        self.options_summary.setText(
+            f'The main button will read <span style="color:{C.SIGNAL}">{html.escape(step)}</span>. '
+            "The arrow next to it has the first four switches too."
+        )
 
     def _choose_git(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -445,43 +472,107 @@ class AboutDialog(QDialog):
         layout.addLayout(bottom)
 
 
+def _keycaps(keys: str) -> QWidget:
+    """One cap per key of a shortcut such as Ctrl+Shift+Tab."""
+    holder = QWidget()
+    row = QHBoxLayout(holder)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(3)
+    for key in keys.split("+"):
+        cap = QLabel({"Return": "Enter", "Down": "↓", "Up": "↑"}.get(key, key))
+        cap.setObjectName("keycap")
+        cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cap.ensurePolished()
+        cap.setFixedSize(max(24, cap.sizeHint().width()), 23)
+        row.addWidget(cap)
+    return holder
+
+
 class ShortcutsDialog(QDialog):
-    def __init__(self, parent, groups: list[tuple[str, list[tuple[str, str]]]]):
+    """The three steps of every patch on top, everything else in aligned rows below."""
+
+    ROW_HEIGHT = 32
+    CARD_WIDTH = 385
+
+    def __init__(self, parent, steps, columns):
         super().__init__(parent)
         self.setWindowTitle("Keyboard shortcuts")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 18, 22, 18)
-        columns = QHBoxLayout()
-        columns.setSpacing(28)
-        half = (len(groups) + 1) // 2
-        for part in (groups[:half], groups[half:]):
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(12)
+        flow = QHBoxLayout()
+        flow.setSpacing(12)
+        for number, (icon_name, title, detail, keys) in enumerate(steps, 1):
+            flow.addWidget(self._step(number, icon_name, title, detail, keys), 1)
+        layout.addLayout(flow)
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        cards = []
+        for groups in columns:
             column = QVBoxLayout()
-            column.setSpacing(6)
-            for title, keys in part:
-                heading = QLabel(title)
-                heading.setObjectName("cardTitle")
-                column.addWidget(heading)
-                grid = QGridLayout()
-                grid.setHorizontalSpacing(12)
-                grid.setVerticalSpacing(5)
-                for row, (key, text) in enumerate(keys):
-                    caps = QHBoxLayout()
-                    caps.setSpacing(3)
-                    for part_key in key.split(" / "):
-                        cap = QLabel(part_key)
-                        cap.setObjectName("keycap")
-                        caps.addWidget(cap)
-                    caps.addStretch()
-                    holder = QWidget()
-                    holder.setLayout(caps)
-                    caps.setContentsMargins(0, 0, 0, 0)
-                    grid.addWidget(holder, row, 0)
-                    label = QLabel(text)
-                    label.setObjectName("dim")
-                    grid.addWidget(label, row, 1)
-                grid.setColumnStretch(1, 1)
-                column.addLayout(grid)
-                column.addSpacing(10)
+            column.setSpacing(12)
+            for title, rows in groups:
+                cards.append(self._group(title, rows))
+                column.addWidget(cards[-1])
             column.addStretch()
-            columns.addLayout(column)
-        layout.addLayout(columns)
+            body.addLayout(column, 1)
+        layout.addLayout(body)
+        tip = QLabel(
+            "Every action also has a button or a menu entry. Hover a button to see its key."
+        )
+        tip.setObjectName("faint")
+        layout.addWidget(tip, 0, Qt.AlignmentFlag.AlignHCenter)
+        width = max(self.CARD_WIDTH, *(card.sizeHint().width() for card in cards))
+        for card in cards:
+            card.setFixedWidth(width)
+        layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetFixedSize)
+
+    @staticmethod
+    def _step(number: int, icon_name: str, title: str, detail: str, keys: str) -> QFrame:
+        card = QFrame()
+        card.setObjectName("stepCard")
+        column = QVBoxLayout(card)
+        column.setContentsMargins(14, 12, 14, 12)
+        column.setSpacing(6)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        count = QLabel(str(number))
+        count.setObjectName("stepNumber")
+        head.addWidget(count)
+        head.addWidget(icon_label(icon_name, "signal", 18))
+        name = QLabel(title)
+        name.setObjectName("stepTitle")
+        head.addWidget(name)
+        head.addStretch()
+        head.addWidget(_keycaps(keys))
+        column.addLayout(head)
+        text = QLabel(detail)
+        text.setObjectName("dim")
+        column.addWidget(text)
+        return card
+
+    def _group(self, title: str, rows) -> QFrame:
+        card = QFrame()
+        card.setObjectName("card")
+        column = QVBoxLayout(card)
+        column.setContentsMargins(14, 10, 14, 6)
+        column.setSpacing(0)
+        heading = QLabel(title)
+        heading.setObjectName("cardTitle")
+        column.addWidget(heading)
+        column.addSpacing(4)
+        for i, (icon_name, text, keys) in enumerate(rows):
+            if i:
+                column.addWidget(rule())
+            line = QWidget()
+            line.setObjectName("shortcutRow")
+            line.setFixedHeight(self.ROW_HEIGHT)
+            row = QHBoxLayout(line)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(10)
+            row.addWidget(icon_label(icon_name, "dim", 16))
+            row.addWidget(QLabel(text))
+            row.addStretch()
+            row.addWidget(_keycaps(keys))
+            column.addWidget(line)
+        return card

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyledItemDelegate,
     QStyleOptionComboBox,
+    QToolButton,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -81,6 +82,13 @@ _NAMED = {
     "makefile": ("MK", "#4fd1c5"),
     "dockerfile": ("DCK", "#5ea7ff"),
 }
+
+
+def primary_text(commit: bool, push: bool) -> str:
+    """The label of the main button before a patch with a commit message is applied."""
+    if not commit:
+        return "Apply patch"
+    return "Apply, commit and push" if push else "Apply and commit"
 
 
 def file_tag(path: str, binary: bool = False) -> tuple[str, str]:
@@ -143,6 +151,9 @@ class SearchField(QLineEdit):
         self.setClearButtonEnabled(True)
         self.setTextMargins(24, 0, 0, 0)
         self._icon = icons.icon(icon_name)
+        self.clear_button = self.findChild(QToolButton)
+        self.clear_button.setIcon(icons.icon("x"))
+        self.clear_button.setToolTip("Clear")
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -566,7 +577,7 @@ class EmptyState(QWidget):
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hint = QLabel(
             "Right-click a patch, a ZIP bundle or a folder in Explorer and choose\n"
-            "Review with Patch2Repo, or open one here."
+            "Open with Patch2Repo, or open one here."
         )
         hint.setObjectName("dim")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
