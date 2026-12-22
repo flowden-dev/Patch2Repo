@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import shutil
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,14 +15,29 @@ from typing import Any
 
 from .patch import PatchError
 
+DATA_VARIABLES = ("PATCH2REPO_DATA", "PATCHTOREPO_DATA")
+
+
+def _base_directory() -> Path:
+    if os.name == "nt":
+        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
+    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+
+
+def data_override() -> Path | None:
+    value = next((os.environ[name] for name in DATA_VARIABLES if os.environ.get(name)), "")
+    return Path(value).expanduser().resolve() if value else None
+
 
 def data_directory() -> Path:
-    override = os.environ.get("PATCHTOREPO_DATA")
-    if override:
-        return Path(override).expanduser().resolve()
-    if os.name == "nt":
-        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "PatchToRepo"
-    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "patch-to-repo"
+    return data_override() or _base_directory() / (
+        "Patch2Repo" if os.name == "nt" else "patch2repo"
+    )
+
+
+def legacy_directory() -> Path:
+    """Where versions before 1.2 kept settings and recovery copies."""
+    return _base_directory() / ("PatchToRepo" if os.name == "nt" else "patch-to-repo")
 
 
 def path_key(path: Path | str) -> str:
@@ -33,6 +50,10 @@ class Store:
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.database = self.folder / "preferences.sqlite3"
         self.recovered: Path | None = None
+        self.migrated: Path | None = None
+        self.migration_error = ""
+        if folder is None and data_override() is None:
+            self._migrate(legacy_directory())
         try:
             self._create()
         except sqlite3.DatabaseError as exc:
@@ -46,6 +67,31 @@ class Store:
             )
             self.database.replace(self.recovered)
             self._create()
+
+    def _migrate(self, legacy: Path) -> None:
+        """Copy settings and move recovery copies from the Patch to Repo folder once."""
+        old = legacy / "preferences.sqlite3"
+        if self.database.exists() or not old.is_file() or path_key(legacy) == path_key(self.folder):
+            return
+        staging = self.database.with_name("preferences.migrating.sqlite3")
+        try:
+            staging.unlink(missing_ok=True)
+            source = sqlite3.connect(old, timeout=5)
+            target = sqlite3.connect(staging)
+            try:
+                source.backup(target)
+            finally:
+                target.close()
+                source.close()
+            os.replace(staging, self.database)
+            backups = legacy / "backups"
+            if backups.is_dir() and not (self.folder / "backups").exists():
+                shutil.move(str(backups), str(self.folder / "backups"))
+            self.migrated = legacy
+        except (OSError, sqlite3.Error) as exc:
+            staging.unlink(missing_ok=True)
+            self.migration_error = f"Settings from {legacy} could not be moved: {exc}"
+            logging.getLogger("patch2repo").warning(self.migration_error)
 
     def _create(self) -> None:
         with self.connect() as db:
@@ -158,9 +204,7 @@ def repository_lock(folder: Path, root: Path):
 
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            raise PatchError(
-                "Another Patch to Repo window is applying to this repository."
-            ) from exc
+            raise PatchError("Another Patch2Repo window is writing to this repository.") from exc
         try:
             yield
         finally:

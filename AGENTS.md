@@ -5,10 +5,14 @@ points here. Keep the engine independent of Qt and test it with real disposable
 Git repositories. Match four-space Python formatting and lowercase comments.
 
 Required invariants:
-- Never stage, commit, reset, stash, fetch, push, partially apply or auto-reverse
+- Apply never stages or commits. Commit and push run only on a user action, commit
+  only the patch's paths and never reset, stash, fetch, amend, force or set upstreams
+- Never partially apply or auto-reverse
 - Compare the exact immutable patch and before/after files the user reviewed
 - Never apply after stale review, failed checks or unresolved ambiguity
 - Bind Apply to the selected repository; invalidate review on every target change
+- Ask before committing files with local edits from before the patch or edits after Apply
+- A write to a repository waits for other tabs' jobs on it; recheck other tabs afterwards
 - Respect indexed symlink/submodule boundaries even when absent from the working tree
 - No shell command interpolation, unsafe paths or safe.directory bypass
 - Keep UI jobs immutable; ignore stale results and block apply during edits/jobs
@@ -16,15 +20,18 @@ Required invariants:
 - Settings and recovery failures must remain visible
 - Commit related preferences together, close connections promptly, then update the UI
 - Explorer integration is per user and preserves the default file association
-- No network calls during normal application use
+- No network access except `git push` when the user asks for it
+- Read ZIP bundles in memory with size limits; never extract them
 - Report and patch text is data: escape it when shown, never run commands from it
 - Render jobs never block controls; stale results are dropped and jobs finish before close
 
 Run `python -m ruff check .`, `python -m ruff format --check .`, and
 `python -m pytest -q`. Use `QT_QPA_PLATFORM=offscreen` on headless systems.
 After visible UI changes, refresh the README images with `python scripts/demo.py`.
+Window shortcuts and actions live in `window.py`; per-patch behavior lives in
+`review.py`.
 Keep colors in `theme.C` and icons in `icons.py`. Build with `python -m build`. Windows integration must be tested on Windows;
 never claim Linux mocks prove Explorer behavior. Update docs for changed limits
-or safety semantics. Pin CI actions to complete commit IDs. No automatic
-commits or publishing. Only ChatGPT and Claude agent instruction files belong
-in this repository.
+or safety semantics. Pin CI actions to complete commit IDs. Agents never
+commit to or publish this repository. Only ChatGPT and Claude agent instruction
+files belong in this repository.

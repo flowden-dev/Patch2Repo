@@ -17,17 +17,18 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import __version__
-from .integration import install_menu, prune_installations, uninstall_menu
-from .storage import Store
+from .integration import KINDS, install_menu, normalize_kinds, prune_installations, uninstall_menu
+from .storage import Store, data_override, legacy_directory
 from .theme import C, load_fonts, stylesheet
 
 HANDOFF_SECONDS = 6
+MAX_PATHS = 64
 
 
 class Instance:
     def __init__(self, store: Store):
         token = hashlib.sha256(str(store.folder.resolve()).encode()).hexdigest()[:24]
-        self.name = "patchtorepo-" + token
+        self.name = "patch2repo-" + token
         self.lock = QLockFile(str(store.folder / "instance.lock"))
         self.lock.setStaleLockTime(0)
         self.server = QLocalServer()
@@ -45,16 +46,18 @@ class Instance:
                 return None
             time.sleep(0.15)
 
-    def acquire(self, path: str | None) -> bool:
+    def acquire(self, paths: str | list[str] | None) -> bool:
+        if isinstance(paths, str):
+            paths = [paths]
         if not self.lock.tryLock(0):
             socket = self._connect()
             if socket is None:
                 if self.lock.isLocked():
                     return self._listen()
                 raise OSError(
-                    "Patch to Repo is already running but is not responding. Wait for startup and try again."
+                    "Patch2Repo is already running but is not responding. Wait for startup and try again."
                 )
-            payload = json.dumps({"path": path}, ensure_ascii=True).encode() + b"\n"
+            payload = json.dumps({"paths": list(paths or [])}, ensure_ascii=True).encode() + b"\n"
             socket.write(payload)
             socket.flush()
             response = bytearray()
@@ -66,7 +69,7 @@ class Instance:
                 if len(response) > 16:
                     break
             if response == b"FULL\n":
-                raise OSError("The open window already has 20 patches queued. Review some first.")
+                raise OSError("The open window already has 30 patches open. Close some first.")
             if response != b"OK\n":
                 raise OSError("The open window did not accept the patch. Try again in that window.")
             socket.disconnectFromServer()
@@ -99,19 +102,17 @@ class Instance:
                         return
                     try:
                         payload = json.loads(bytes(buffer))
-                        path = payload.get("path")
-                        if path is not None and (
-                            not isinstance(path, str) or not Path(path).is_absolute()
-                        ):
-                            raise ValueError("invalid path")
-                        if path and len(window._queue) >= 20:
+                        paths = payload.get("paths")
+                        if not isinstance(paths, list) or len(paths) > MAX_PATHS:
+                            raise ValueError("invalid paths")
+                        for path in paths:
+                            if not isinstance(path, str) or not Path(path).is_absolute():
+                                raise ValueError("invalid path")
+                        if paths and not window.can_accept():
                             s.write(b"FULL\n")
                         else:
-                            if path:
-                                window.enqueue(path)
-                            window.showNormal()
-                            window.raise_()
-                            window.activateWindow()
+                            window.open_paths(paths)
+                            window.bring_to_front()
                             s.write(b"OK\n")
                         s.flush()
                     except (ValueError, TypeError, AttributeError):
@@ -144,7 +145,7 @@ class TitleBars(QObject):
 
 
 def configure(app: QApplication) -> None:
-    app.setApplicationName("Patch to Repo")
+    app.setApplicationName("Patch2Repo")
     app.setApplicationVersion(__version__)
     app.setStyle("Fusion")
     ui, mono = load_fonts()
@@ -162,19 +163,29 @@ def configure(app: QApplication) -> None:
 
 
 def _prune_later(store: Store) -> None:
+    folders = [store.folder]
+    if data_override() is None and legacy_directory() != store.folder:
+        folders.append(legacy_directory())
+
     def work():
-        try:
-            prune_installations(store.folder)
-        except OSError as exc:
-            logging.getLogger("patchtorepo").warning("Old copies were not removed: %s", exc)
+        for folder in folders:
+            try:
+                prune_installations(folder)
+            except OSError as exc:
+                logging.getLogger("patch2repo").warning("Old copies were not removed: %s", exc)
 
     threading.Thread(target=work, name="prune-copies", daemon=True).start()
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Review and apply a Git patch")
+    parser = argparse.ArgumentParser(
+        prog="patch2repo", description="Review, apply and commit Git patches"
+    )
     parser.add_argument(
-        "patch", nargs="?", help="Patch to open for review (never applied automatically)"
+        "paths",
+        nargs="*",
+        metavar="path",
+        help="Patch, ZIP bundle or folder to open (never applied automatically)",
     )
     parser.add_argument("--version", action="version", version=__version__)
     mode = parser.add_mutually_exclusive_group()
@@ -189,16 +200,15 @@ def main(argv=None) -> int:
     set_app_id()
     app = QApplication.instance() or QApplication(sys.argv[:1])
     configure(app)
-    test_dir = (
-        tempfile.TemporaryDirectory(prefix="patch-to-repo-smoke-") if args.smoke_test else None
-    )
+    test_dir = tempfile.TemporaryDirectory(prefix="patch2repo-smoke-") if args.smoke_test else None
     handler = None
     instance = None
     previous_hook = sys.excepthook
     try:
         store = Store(Path(test_dir.name) if test_dir else None)
         if args.install_menu:
-            result = install_menu(store.folder)
+            kinds = normalize_kinds(store.get("menu_kinds", list(KINDS))) or KINDS
+            result = install_menu(store.folder, kinds)
             for warning in result.warnings:
                 print(warning, file=sys.stderr)
             return 0
@@ -210,15 +220,15 @@ def main(argv=None) -> int:
         handler = RotatingFileHandler(
             store.folder / "application.log", maxBytes=1024 * 1024, backupCount=2, encoding="utf-8"
         )
-        logging.getLogger("patchtorepo").addHandler(handler)
-        logging.getLogger("patchtorepo").setLevel(logging.WARNING)
-        initial = str(Path(args.patch).resolve()) if args.patch else None
+        logging.getLogger("patch2repo").addHandler(handler)
+        logging.getLogger("patch2repo").setLevel(logging.WARNING)
+        initial = [str(Path(p).resolve()) for p in args.paths[:MAX_PATHS]]
         if test_dir:
             from .smoke import fixture
 
             repo, patch = fixture(Path(test_dir.name))
             store.remember(repo)
-            initial = str(patch)
+            initial = [str(patch)]
         instance = None if test_dir else Instance(store)
         if instance and not instance.acquire(initial):
             return 0
@@ -230,7 +240,7 @@ def main(argv=None) -> int:
             _prune_later(store)
 
         def report_exception(kind, value, trace):
-            logging.getLogger("patchtorepo").error("Unhandled error", exc_info=(kind, value, trace))
+            logging.getLogger("patch2repo").error("Unhandled error", exc_info=(kind, value, trace))
             QMessageBox.critical(
                 window,
                 "Unexpected error",
@@ -238,12 +248,13 @@ def main(argv=None) -> int:
             )
 
         sys.excepthook = report_exception
-        window.show()
+        window.showMaximized()
         if test_dir:
             timer = QTimer(window)
 
             def finish_smoke():
-                if window.idle() and window.review and window.diff.rendered.left:
+                tab = window.current_tab()
+                if window.idle() and tab and tab.review and tab.diff.rendered.left:
                     window.close()
 
             QTimer.singleShot(15000, lambda: app.exit(1))
@@ -255,7 +266,7 @@ def main(argv=None) -> int:
         if args.smoke_test:
             print(str(exc), file=sys.stderr)
         else:
-            QMessageBox.critical(None, "Patch to Repo could not start", str(exc))
+            QMessageBox.critical(None, "Patch2Repo could not start", str(exc))
         return 1
     finally:
         sys.excepthook = previous_hook
@@ -264,7 +275,7 @@ def main(argv=None) -> int:
             if instance.lock.isLocked():
                 instance.lock.unlock()
         if handler:
-            logging.getLogger("patchtorepo").removeHandler(handler)
+            logging.getLogger("patch2repo").removeHandler(handler)
             handler.close()
         if test_dir:
             test_dir.cleanup()

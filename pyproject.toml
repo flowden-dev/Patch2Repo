@@ -3,15 +3,15 @@ requires = ["setuptools>=77,<85"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "patch-to-repo"
-version = "1.1.0"
-description = "Review Git patches side by side against your working files and apply them from the Windows Explorer context menu."
+name = "patch2repo"
+version = "1.2.0"
+description = "Review Git patches, ZIP bundles and folders side by side against your working files, apply them safely and commit them from one window."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = "MIT"
-authors = [{name = "Patch to Repo contributors"}]
+authors = [{name = "Patch2Repo contributors"}]
 dependencies = ["PySide6-Essentials==6.8.3", "Pygments==2.21.0"]
-keywords = ["git", "patch", "diff", "code-review", "windows"]
+keywords = ["git", "patch", "diff", "code-review", "commit", "windows", "qt"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Operating System :: Microsoft :: Windows",
@@ -21,21 +21,22 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/flowden-dev/PatchToRepo"
-Issues = "https://github.com/flowden-dev/PatchToRepo/issues"
+Homepage = "https://github.com/flowden-dev/Patch2Repo"
+Issues = "https://github.com/flowden-dev/Patch2Repo/issues"
+Changelog = "https://github.com/flowden-dev/Patch2Repo/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["pytest==8.4.2", "pytest-qt==4.5.0", "ruff==0.17.4", "build==1.6.1"]
 packaging = ["pyinstaller==6.22.3"]
 
 [project.gui-scripts]
-patch-to-repo = "patchtorepo.app:main"
+patch2repo = "patch2repo.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-patchtorepo = ["resources/*", "resources/fonts/*"]
+patch2repo = ["resources/*", "resources/fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

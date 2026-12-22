@@ -5,5 +5,5 @@ recursive-include docs *.md *.png
 recursive-include licenses *
 recursive-include scripts *.py
 recursive-include tests *.py
-recursive-include src/patchtorepo/resources *
+recursive-include src/patch2repo/resources *
 recursive-include .github *.yml *.md

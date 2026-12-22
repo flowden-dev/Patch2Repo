@@ -7,8 +7,8 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QSpinBox
 from test_ui import make_window, ready
 
-from patchtorepo.patch import Patch, PatchError
-from patchtorepo.storage import Store
+from patch2repo.patch import Patch, PatchError
+from patch2repo.storage import Store
 
 
 def test_adding_repo_during_draft_edit_cannot_keep_previous_target(
@@ -17,17 +17,17 @@ def test_adding_repo_during_draft_edit_cannot_keep_previous_target(
     other = tmp_path / "second repository"
     run(repo, "clone", "-q", str(repo), str(other))
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    window._edit_draft()
-    window.source.setPlainText(window.source.toPlainText().replace("return 2", "return 3"))
+    tab = ready(qtbot, window)
+    tab._edit_draft()
+    tab.source_view.setPlainText(tab.source_view.toPlainText().replace("return 2", "return 3"))
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(other))
-    window.add_repo()
-    qtbot.waitUntil(lambda: window._job is None, timeout=10000)
-    assert window.repos.currentData() == str(other)
-    window._discard_draft()
-    window.ack.setChecked(True)
-    assert not window.apply_button.isEnabled()
-    assert window.review is None or window.review.repo.root == other
+    tab.add_repo()
+    qtbot.waitUntil(lambda: tab._job is None, timeout=10000)
+    assert tab.repos.currentData() == str(other)
+    tab._discard_draft()
+    tab.ack.setChecked(True)
+    assert not tab.apply_button.isEnabled()
+    assert tab.review is None or tab.review.repo.root == other
     assert b"return 1" in (repo / "hello.cpp").read_bytes()
 
 
@@ -88,8 +88,8 @@ def test_patch_cannot_write_into_uninitialized_submodule(engine, repo):
 
 def test_settings_failure_does_not_report_saved(qtbot, tmp_path, repo, patch, monkeypatch):
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    previous_review = window.review
+    tab = ready(qtbot, window)
+    previous_review = tab.review
     warnings = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args))
     real_connect = window.store.connect
@@ -107,10 +107,10 @@ def test_settings_failure_does_not_report_saved(qtbot, tmp_path, repo, patch, mo
     window.settings()
     qtbot.waitUntil(lambda: window._job is None, timeout=10000)
     monkeypatch.setattr(window.store, "connect", real_connect)
-    assert warnings or "disk is full" in window.status_label.text()
-    assert "Settings saved" not in window.status_label.text()
-    assert window.review is previous_review
-    assert window.diff.left.font().pointSize() == 11
+    assert warnings or "disk is full" in tab.status_label.text()
+    assert "Settings saved" not in tab.status_label.text()
+    assert tab.review is previous_review
+    assert tab.diff.left.font().pointSize() == 11
 
 
 @pytest.mark.parametrize("shortcut", [False, True])
@@ -118,19 +118,19 @@ def test_apply_handler_rejects_mismatched_selector_even_without_signal(
     qtbot, tmp_path, repo, patch, shortcut
 ):
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    window.ack.setChecked(True)
+    tab = ready(qtbot, window)
+    tab.ack.setChecked(True)
     # exercise the final action guard independently of the selector's signals
-    window.repos.blockSignals(True)
-    window.repos.setItemData(window.repos.currentIndex(), str(tmp_path / "wrong destination"))
-    window.repos.blockSignals(False)
+    tab.repos.blockSignals(True)
+    tab.repos.setItemData(tab.repos.currentIndex(), str(tmp_path / "wrong destination"))
+    tab.repos.blockSignals(False)
     if shortcut:
         qtbot.keyClick(window, Qt.Key.Key_Return, modifier=Qt.KeyboardModifier.ControlModifier)
     else:
-        window.apply()
-    assert window._job is None
-    assert window.review is None
-    assert not window.apply_button.isEnabled()
+        tab.apply()
+    assert tab._job is None
+    assert tab.review is None
+    assert not tab.apply_button.isEnabled()
     assert b"return 1" in (repo / "hello.cpp").read_bytes()
 
 
@@ -143,21 +143,21 @@ def test_recheck_after_draft_repo_switch_applies_only_selected_repo(
     (other / "hello.cpp").unlink()
     run(other, "checkout", "--", "hello.cpp")
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    window._edit_draft()
-    window.source.setPlainText(window.source.toPlainText().replace("return 2", "return 3"))
+    tab = ready(qtbot, window)
+    tab._edit_draft()
+    tab.source_view.setPlainText(tab.source_view.toPlainText().replace("return 2", "return 3"))
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(other))
-    window.add_repo()
-    qtbot.waitUntil(lambda: window._job is None, timeout=10000)
-    assert not window.diff.left.toPlainText()
-    window._discard_draft()
-    window.check()
+    tab.add_repo()
+    qtbot.waitUntil(lambda: tab._job is None, timeout=10000)
+    assert not tab.diff.left.toPlainText()
+    tab._discard_draft()
+    tab.check()
     ready(qtbot, window)
-    assert window.review.repo.root == other
-    window.ack.setChecked(True)
-    window.apply()
-    qtbot.waitUntil(lambda: window._job is None, timeout=10000)
-    assert window._applied
+    assert tab.review.repo.root == other
+    tab.ack.setChecked(True)
+    tab.apply()
+    qtbot.waitUntil(lambda: tab._job is None, timeout=10000)
+    assert tab._applied
     assert b"return 2" in (other / "hello.cpp").read_bytes()
     assert b"return 1" in (repo / "hello.cpp").read_bytes()
 
@@ -166,27 +166,27 @@ def test_subdirectory_history_entry_binds_to_reviewed_root(qtbot, tmp_path, repo
     subfolder = repo / "subfolder"
     subfolder.mkdir()
     window = make_window(qtbot, tmp_path, repo, patch)
+    tab = ready(qtbot, window)
+    tab.repos.setItemData(tab.repos.currentIndex(), str(subfolder))
+    tab.check()
     ready(qtbot, window)
-    window.repos.setItemData(window.repos.currentIndex(), str(subfolder))
-    window.check()
-    ready(qtbot, window)
-    assert window.repos.currentData() == str(repo)
-    window.ack.setChecked(True)
-    assert window.apply_button.isEnabled()
+    assert tab.repos.currentData() == str(repo)
+    tab.ack.setChecked(True)
+    assert tab.apply_button.isEnabled()
 
 
 def test_normal_repo_switch_clears_draft_review(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    window._edit_draft()
-    window.source.setPlainText(window.source.toPlainText() + "\n")
-    window.repos.addItem("different repo", str(tmp_path / "different"))
-    window.repos.setCurrentIndex(window.repos.count() - 1)
-    assert window.review is None
-    assert not window.diff.left.toPlainText()
-    assert window._draft_dirty
-    window._discard_draft()
-    assert not window.ack.isEnabled()
+    tab = ready(qtbot, window)
+    tab._edit_draft()
+    tab.source_view.setPlainText(tab.source_view.toPlainText() + "\n")
+    tab.repos.addItem("different repo", str(tmp_path / "different"))
+    tab.repos.setCurrentIndex(tab.repos.count() - 1)
+    assert tab.review is None
+    assert not tab.diff.left.toPlainText()
+    assert tab._draft_dirty
+    tab._discard_draft()
+    assert not tab.ack.isEnabled()
 
 
 @pytest.mark.parametrize("mode", ["120000", "160000"])
@@ -308,7 +308,7 @@ def test_failed_transaction_closes_connection(tmp_path, monkeypatch):
 
 def test_settings_commit_updates_ui_only_after_success(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
+    tab = ready(qtbot, window)
 
     def change_settings():
         dialog = QApplication.activeModalWidget()
@@ -319,10 +319,10 @@ def test_settings_commit_updates_ui_only_after_success(qtbot, tmp_path, repo, pa
     window.settings()
     qtbot.waitUntil(lambda: window._job is None, timeout=10000)
     assert window.store.get("font_size") == 16
-    assert window.diff.left.font().pointSize() == 16
-    assert "Settings saved" in window.status_label.text()
-    assert window.review is None
-    assert not window.apply_button.isEnabled()
+    assert tab.diff.left.font().pointSize() == 16
+    assert "Settings saved" in tab.status_label.text()
+    assert tab.review is None
+    assert not tab.apply_button.isEnabled()
 
 
 def test_failed_repository_save_keeps_selection_and_error(
@@ -331,8 +331,8 @@ def test_failed_repository_save_keeps_selection_and_error(
     other = tmp_path / "unsaved"
     run(repo, "clone", "-q", str(repo), str(other))
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    previous = window.review
+    tab = ready(qtbot, window)
+    previous = tab.review
 
     def fail(*args):
         raise sqlite3.OperationalError("history write failed")
@@ -340,27 +340,27 @@ def test_failed_repository_save_keeps_selection_and_error(
     monkeypatch.setattr(window.store, "remember", fail)
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(other))
-    window.add_repo()
-    qtbot.waitUntil(lambda: window._job is None, timeout=10000)
-    assert window.repos.currentData() == str(repo)
-    assert window.review is previous
-    assert "history write failed" in window.status_label.text()
-    assert "history write failed" in window.diagnostics.toPlainText()
+    tab.add_repo()
+    qtbot.waitUntil(lambda: tab._job is None, timeout=10000)
+    assert tab.repos.currentData() == str(repo)
+    assert tab.review is previous
+    assert "history write failed" in tab.status_label.text()
+    assert "history write failed" in tab.diagnostics.toPlainText()
 
 
 def test_check_keeps_history_failure_visible_after_render(
     qtbot, tmp_path, repo, patch, monkeypatch
 ):
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
+    tab = ready(qtbot, window)
 
     def fail(*args):
         raise sqlite3.OperationalError("history write failed")
 
     monkeypatch.setattr(window.store, "remember", fail)
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
-    window.check()
+    tab.check()
     ready(qtbot, window)
-    assert "history could not be saved" in window.status_label.text()
-    assert "history write failed" in window.diagnostics.toPlainText()
-    assert window.review.repo.root == repo
+    assert "history could not be saved" in tab.status_label.text()
+    assert "history write failed" in tab.diagnostics.toPlainText()
+    assert tab.review.repo.root == repo

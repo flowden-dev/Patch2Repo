@@ -8,11 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from patchtorepo import integration
-from patchtorepo.desktop import resolve_editor, split_command
-from patchtorepo.engine import Engine, _is_link
-from patchtorepo.git import Git, git_candidates
-from patchtorepo.patch import Patch, PatchError
+from patch2repo import integration
+from patch2repo.desktop import resolve_editor, split_command
+from patch2repo.engine import Engine, is_link
+from patch2repo.git import Git, git_candidates
+from patch2repo.patch import Patch, PatchError
 
 
 def test_split_command_keeps_quoted_paths_together():
@@ -50,13 +50,13 @@ def info(mode=stat.S_IFREG, attributes=0, tag=0):
 
 
 def test_cloud_placeholders_are_files_but_junctions_are_links():
-    assert not _is_link(info())
-    assert not _is_link(info(attributes=0x400, tag=0x9000001A))
-    assert not _is_link(info(attributes=0x400, tag=0x80000013))
-    assert _is_link(info(attributes=0x400, tag=0xA0000003))
-    assert _is_link(info(attributes=0x400, tag=0xA000000C))
-    assert _is_link(info(attributes=0x400))
-    assert _is_link(info(mode=stat.S_IFLNK))
+    assert not is_link(info())
+    assert not is_link(info(attributes=0x400, tag=0x9000001A))
+    assert not is_link(info(attributes=0x400, tag=0x80000013))
+    assert is_link(info(attributes=0x400, tag=0xA0000003))
+    assert is_link(info(attributes=0x400, tag=0xA000000C))
+    assert is_link(info(attributes=0x400))
+    assert is_link(info(mode=stat.S_IFLNK))
 
 
 @pytest.mark.skipif(os.name == "nt", reason="exercises the PATH-only branch")
@@ -74,8 +74,8 @@ def test_prune_keeps_registered_running_and_requested_copies(tmp_path, monkeypat
     folder = tmp_path / "applications"
     old, other, registered, keep = (uuid.uuid4().hex for _ in range(4))
     for name in (old, other, registered, keep):
-        (folder / name / "patchtorepo").mkdir(parents=True)
-    command = f'"{folder / registered / "PatchToRepo.exe"}" -- "%1"'
+        (folder / name / "patch2repo").mkdir(parents=True)
+    command = f'"{folder / registered / "Patch2Repo.exe"}" -- "%1"'
     monkeypatch.setattr(integration, "registered_command", lambda extension=".patch": command)
     assert integration.prune_installations(tmp_path, {folder / keep}) == []
     removed = integration.prune_installations(tmp_path, {folder / keep}, min_age=0)
@@ -102,3 +102,51 @@ def test_scan_keeps_saved_spelling_and_drops_duplicates(engine, repo, patch, tmp
     assert len(results) == 2
     blocked = next(c for c in results if c.status == "blocked")
     assert str(blocked.root) == str(missing)
+
+
+def test_saved_editor_path_wins_and_missing_editor_names_it(tmp_path, monkeypatch):
+    from patch2repo import desktop
+
+    program = tmp_path / "Notepad++" / "notepad++.exe"
+    program.parent.mkdir()
+    program.write_text("")
+    monkeypatch.setattr(desktop, "detect", lambda key: None)
+    editor = resolve_editor("notepadpp", paths={"notepadpp": str(program)})
+    assert editor.executable == str(program)
+    assert editor.command(tmp_path / "a.cpp", 12) == [str(program), "-n12", str(tmp_path / "a.cpp")]
+    assert resolve_editor("notepadpp", paths={"notepadpp": str(tmp_path / "gone.exe")}) is None
+    assert "Notepad++ was not found" in desktop.missing_editor_message("notepadpp")
+    assert resolve_editor("auto", paths={"notepadpp": str(program)}).key == "notepadpp"
+
+
+def test_notepadpp_is_found_on_path_and_registry_values_are_cleaned(tmp_path, monkeypatch):
+    from patch2repo import desktop
+
+    program = tmp_path / "bin" / "notepad++.exe"
+    program.parent.mkdir()
+    program.write_text("")
+    monkeypatch.setattr(
+        desktop.shutil, "which", lambda name: str(program) if name == "notepad++" else None
+    )
+    monkeypatch.setattr(desktop, "_program_dirs", lambda: [])
+    assert desktop._find_notepadpp() == str(program)
+    assert desktop._clean_path('"C:\\Program Files\\Notepad++\\notepad++.exe",0') == (
+        "C:\\Program Files\\Notepad++\\notepad++.exe"
+    )
+    assert desktop._clean_path("C:\\Tools\\npp\\notepad++.exe,0") == "C:\\Tools\\npp\\notepad++.exe"
+    found = desktop._executables(["C:/Tools/npp", "C:/Tools/npp/uninstall.exe"], "notepad++.exe")
+    assert [p.as_posix() for p in found] == ["C:/Tools/npp/notepad++.exe"]
+
+
+def test_menu_verbs_cover_files_archives_and_folders():
+    keys = {kind: [v.key for v in integration.verbs(kind)] for kind in integration.KINDS}
+    assert [k.split("\\")[-3] for k in keys["files"]] == [".patch", ".diff", ".mpatch"]
+    assert keys["archives"][0].endswith(r"SystemFileAssociations\.zip\shell\Patch2Repo")
+    assert keys["folders"] == [
+        r"Software\Classes\Directory\shell\Patch2Repo",
+        r"Software\Classes\Directory\Background\shell\Patch2Repo",
+    ]
+    assert [v.placeholder for v in integration.verbs("folders")] == ["%1", "%V"]
+    assert all(r"\PatchToRepo" in v.key for v in integration.legacy_verbs())
+    assert integration.normalize_kinds(["folders", "files", "bogus"]) == ("files", "folders")
+    assert integration.launch_command(["C:\\app.exe"], "%V") == 'C:\\app.exe -- "%V"'

@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest a change to the review or apply workflow
+description: Suggest a change to the review, apply or commit workflow
 title: "[Feature] "
 body:
   - type: textarea
@@ -13,6 +13,6 @@ body:
     id: proposal
     attributes:
       label: Proposal
-      description: What should Patch to Repo do instead? Shortcuts, settings or screenshots help.
+      description: What should Patch2Repo do instead? Shortcuts, settings or screenshots help.
     validations:
       required: true

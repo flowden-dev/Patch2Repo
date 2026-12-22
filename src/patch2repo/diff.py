@@ -105,7 +105,14 @@ def _syntax(text: str, filename: str) -> list[tuple[Span, ...]]:
         lexer = TextLexer(stripnl=False, ensurenl=False)
     style = SyntaxStyle
     row, column = 0, 0
-    for token, value in lex(text, lexer):
+    try:
+        tokens = list(lex(text, lexer))
+    except Exception:
+        return [() for _ in rows]
+    for token, value in tokens:
+        # lexers such as YAML emit token types the style does not list, so use the closest parent
+        while not style.styles_token(token) and token.parent is not None:
+            token = token.parent
         spec = style.style_for_token(token)
         parts = value.split("\n")
         for i, part in enumerate(parts):

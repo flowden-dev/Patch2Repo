@@ -9,7 +9,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-APP_ID = "PatchToRepo.Desktop"
+APP_ID = "Patch2Repo.Desktop"
 
 
 def set_app_id() -> None:
@@ -96,22 +96,112 @@ PRESETS = (
     ("system", "System text editor"),
     ("custom", "Custom command"),
 )
+LABELS = dict(PRESETS)
+DETECTED = ("vscode", "visualstudio", "notepadpp")
 
 
 def _program_dirs() -> list[Path]:
     keys = ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")
-    return [Path(os.environ[k]) for k in keys if os.environ.get(k)]
+    found = [Path(os.environ[k]) for k in keys if os.environ.get(k)]
+    if os.environ.get("LOCALAPPDATA"):
+        found.append(Path(os.environ["LOCALAPPDATA"]) / "Programs")
+    return found
 
 
 def _first(paths) -> str | None:
-    return next((str(p) for p in paths if p and Path(p).is_file()), None)
+    for path in paths:
+        if path and Path(path).is_file():
+            return str(path)
+    return None
+
+
+def _clean_path(value: str) -> str:
+    """Registry values may hold quotes, an icon index or environment variables."""
+    value = os.path.expandvars(value.strip())
+    if value.startswith('"'):
+        value = value[1:].split('"', 1)[0]
+    elif "," in value and value.rsplit(",", 1)[1].strip().lstrip("-").isdigit():
+        value = value.rsplit(",", 1)[0]
+    return value.strip()
+
+
+def _registry(subkeys: tuple[str, ...], value: str = "") -> list[str]:
+    if sys.platform != "win32":
+        return []
+    import winreg
+
+    found = []
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            for subkey in subkeys:
+                try:
+                    with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ | view) as key:
+                        data, _ = winreg.QueryValueEx(key, value)
+                except OSError:
+                    continue
+                if isinstance(data, str) and data.strip():
+                    found.append(_clean_path(data))
+    return found
+
+
+def _uninstall_entries(prefix: str) -> list[str]:
+    """Install folders and icons of programs whose uninstall entry starts with prefix."""
+    if sys.platform != "win32":
+        return []
+    import winreg
+
+    found = []
+    base = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                root = winreg.OpenKey(hive, base, 0, winreg.KEY_READ | view)
+            except OSError:
+                continue
+            with root:
+                for index in range(4096):
+                    try:
+                        name = winreg.EnumKey(root, index)
+                    except OSError:
+                        break
+                    try:
+                        with winreg.OpenKey(root, name) as entry:
+                            title, _ = winreg.QueryValueEx(entry, "DisplayName")
+                            if not isinstance(title, str) or not title.startswith(prefix):
+                                continue
+                            for value in ("DisplayIcon", "InstallLocation"):
+                                try:
+                                    data, _ = winreg.QueryValueEx(entry, value)
+                                except OSError:
+                                    continue
+                                if isinstance(data, str) and data.strip():
+                                    found.append(_clean_path(data))
+                    except OSError:
+                        continue
+    return found
+
+
+def _executables(candidates, exe: str) -> list[Path]:
+    """Accept either the executable itself or the folder that contains it."""
+    result = []
+    for value in candidates:
+        if not value:
+            continue
+        path = Path(value)
+        result.append(path / exe if path.suffix.lower() != ".exe" else path)
+    return [p for p in result if p.name.lower() == exe.lower()]
 
 
 def _find_vscode() -> str | None:
-    found = [p / "Microsoft VS Code/Code.exe" for p in _program_dirs()]
-    found += [p / "Programs/Microsoft VS Code/Code.exe" for p in _program_dirs()]
-    if sys.platform != "win32":
-        found.append(shutil.which("code"))
+    exe = "Code.exe" if sys.platform == "win32" else "code"
+    found = [p / "Microsoft VS Code" / exe for p in _program_dirs()]
+    found += _executables(_uninstall_entries("Microsoft Visual Studio Code"), exe)
+    command = shutil.which("code")
+    if command and sys.platform == "win32":
+        # PATH holds bin\code.cmd, the editor is one folder up
+        found.append(Path(command).resolve().parent.parent / exe)
+    elif command:
+        found.append(Path(command))
     return _first(found)
 
 
@@ -138,7 +228,18 @@ def _find_visual_studio() -> str | None:
 
 
 def _find_notepadpp() -> str | None:
-    return _first(p / "Notepad++/notepad++.exe" for p in _program_dirs())
+    exe = "notepad++.exe"
+    app_paths = r"Software\Microsoft\Windows\CurrentVersion\App Paths\notepad++.exe"
+    found = _executables(_registry((app_paths,)), exe)
+    found += _executables(_registry((r"Software\Notepad++",)), exe)
+    found += _executables(_uninstall_entries("Notepad++"), exe)
+    command = shutil.which("notepad++")
+    if command:
+        found.append(Path(command))
+    found += [p / "Notepad++" / exe for p in _program_dirs()]
+    home = Path(os.environ.get("USERPROFILE") or Path.home())
+    found.append(home / "scoop/apps/notepadplusplus/current" / exe)
+    return _first(found)
 
 
 def _system_editor() -> Editor | None:
@@ -150,6 +251,26 @@ def _system_editor() -> Editor | None:
         if path:
             return Editor("system", name, path, ("{file}",))
     return None
+
+
+_found: dict[str, str] = {}
+
+
+def detect(key: str) -> str | None:
+    """Find an installed editor. Hits are remembered while they exist, misses are not,
+    so an editor installed while the app runs is still found."""
+    finders = {
+        "vscode": _find_vscode,
+        "visualstudio": _find_visual_studio,
+        "notepadpp": _find_notepadpp,
+    }
+    cached = _found.get(key)
+    if cached and Path(cached).is_file():
+        return cached
+    result = finders[key]() if key in finders else None
+    if result:
+        _found[key] = result
+    return result
 
 
 def split_command(template: str) -> list[str]:
@@ -172,8 +293,17 @@ def split_command(template: str) -> list[str]:
     return parts
 
 
-def resolve_editor(preset: str, custom: str = "") -> Editor | None:
-    """Return the configured editor, or None when nothing suitable is installed."""
+ARGUMENTS = {
+    "vscode": ("--goto", "{file}:{line}"),
+    "visualstudio": ("/edit", "{file}"),
+    "notepadpp": ("-n{line}", "{file}"),
+}
+
+
+def resolve_editor(preset: str, custom: str = "", paths: dict | None = None) -> Editor | None:
+    """Return the configured editor, or None when nothing suitable is installed.
+
+    A program path chosen in Settings wins over detection for its editor."""
     if preset == "custom":
         parts = split_command(custom)
         if not parts:
@@ -184,20 +314,24 @@ def resolve_editor(preset: str, custom: str = "") -> Editor | None:
         if "{file}" not in custom:
             parts.append("{file}")
         return Editor("custom", "Custom command", parts[0], tuple(parts[1:]))
-    finders = {
-        "vscode": lambda: (_find_vscode(), "Visual Studio Code", ("--goto", "{file}:{line}")),
-        "visualstudio": lambda: (_find_visual_studio(), "Visual Studio", ("/edit", "{file}")),
-        "notepadpp": lambda: (_find_notepadpp(), "Notepad++", ("-n{line}", "{file}")),
-    }
-    order = ("vscode", "visualstudio", "notepadpp") if preset == "auto" else (preset,)
+    chosen = paths if isinstance(paths, dict) else {}
+    order = DETECTED if preset == "auto" else (preset,)
     for key in order:
-        if key in finders:
-            executable, label, arguments = finders[key]()
-            if executable:
-                return Editor(key, label, executable, arguments)
+        if key not in ARGUMENTS:
+            continue
+        saved = chosen.get(key)
+        executable = saved if isinstance(saved, str) and Path(saved).is_file() else detect(key)
+        if executable:
+            return Editor(key, LABELS[key], executable, ARGUMENTS[key])
     if preset in ("auto", "system"):
         return _system_editor()
     return None
+
+
+def missing_editor_message(preset: str) -> str:
+    if preset in ARGUMENTS:
+        return f"{LABELS[preset]} was not found. Choose its program file in Settings."
+    return "No editor was found. Choose one in Settings."
 
 
 def open_in_editor(editor: Editor, file: Path, line: int = 1) -> None:

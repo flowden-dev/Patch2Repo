@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from patchtorepo.engine import Engine
-from patchtorepo.git import Git
+from patch2repo.engine import Engine
+from patch2repo.git import Git
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -40,7 +40,7 @@ def engine(tmp_path):
 
 @pytest.fixture
 def patch(repo):
-    from patchtorepo.patch import Patch
+    from patch2repo.patch import Patch
 
     (repo / "hello.cpp").write_bytes(b"int main() {\n    return 2;\n}\n")
     raw = run(repo, "diff", "--binary")

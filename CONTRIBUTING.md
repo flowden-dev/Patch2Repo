@@ -11,4 +11,5 @@ never test against important repositories.
 
 Describe the trigger, resulting behavior and validation. State Windows tests
 that were not run. Do not attach private recovery bundles or source files to
-public reports. Never add automatic commits, staging, resets or partial apply.
+public reports. Commits must stay a user action that includes only the patch's
+files. Never add resets, stashes, amends, force pushes or partial apply.

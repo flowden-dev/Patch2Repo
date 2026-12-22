@@ -70,7 +70,7 @@ def load_fonts() -> tuple[str, str]:
     for name in FONT_FILES:
         font_id = QFontDatabase.addApplicationFont(str(RESOURCES / "fonts" / name))
         if font_id < 0:
-            logging.getLogger("patchtorepo").warning("Font could not be loaded: %s", name)
+            logging.getLogger("patch2repo").warning("Font could not be loaded: %s", name)
             continue
         families.update(QFontDatabase.applicationFontFamilies(font_id))
     available = families | set(QFontDatabase.families())
@@ -159,7 +159,12 @@ QPushButton#primary:hover {{ background: #7debff; }}
 QPushButton#primary:pressed {{ background: #2bc4e2; }}
 QPushButton#primary:focus {{ border: 1px solid #ffffff; }}
 QPushButton#primary:disabled {{ background: #0d2029; color: #3d6676; border-color: #163846; }}
-QPushButton#primary[applied="true"]:disabled {{ background: {C.ADDED_SOFT}; color: {C.ADDED}; border-color: #1d5a40; }}
+QPushButton#primary[state="applied"]:disabled, QPushButton#primary[state="done"]:disabled {{ background: {C.ADDED_SOFT}; color: {C.ADDED}; border-color: #1d5a40; }}
+QToolButton#options {{ background: {C.RAISED}; border: 1px solid {C.LINE_STRONG}; padding: 8px 6px; }}
+QToolButton#options:hover {{ border-color: {C.SIGNAL_LINE}; }}
+QPushButton#batch {{ color: {C.SIGNAL}; border-color: {C.SIGNAL_LINE}; background: {C.SIGNAL_SOFT}; font-family: {m}; font-weight: 700; padding: 4px 10px; }}
+QPushButton#batch:hover {{ background: #133746; }}
+QPushButton#batch:disabled {{ color: {C.FAINT}; background: {C.PANEL}; border-color: {C.LINE}; }}
 
 QLineEdit, QComboBox, QSpinBox, QFontComboBox {{ background: {C.RAISED}; color: {C.TEXT}; border: 1px solid {C.LINE}; border-radius: 4px; padding: 5px 7px; }}
 QLineEdit:hover, QComboBox:hover, QSpinBox:hover {{ border-color: {C.LINE_STRONG}; }}
@@ -184,6 +189,14 @@ QHeaderView::section {{ background: {C.PANEL}; color: {C.DIM}; border: 0; paddin
 QPlainTextEdit, QTextEdit {{ background: {C.CODE}; color: {C.TEXT}; border: 0; selection-background-color: #1d4b5c; }}
 QPlainTextEdit#source, QPlainTextEdit#log {{ font-family: {m}; }}
 QLabel#commitText {{ font-family: {m}; background: {C.RAISED}; border: 1px solid {C.LINE}; border-radius: 4px; padding: 10px 12px; }}
+QPlainTextEdit#commitEditor {{ font-family: {m}; background: {C.RAISED}; border: 1px solid {C.LINE}; border-radius: 4px; padding: 6px 8px; }}
+QPlainTextEdit#commitEditor:focus {{ border-color: {C.SIGNAL_LINE}; }}
+QPlainTextEdit#commitEditor[readOnly="true"] {{ color: {C.DIM}; }}
+QWidget#commitPage {{ background: {C.CODE}; }}
+QWidget#editBar {{ background: {C.AMBER_SOFT}; border-bottom: 1px solid #6a4c18; }}
+QLabel#commitFiles {{ background: transparent; color: {C.TEXT}; }}
+QLabel#commitProblem {{ border-radius: 4px; padding: 8px 10px; color: {C.AMBER}; background: {C.AMBER_SOFT}; border: 1px solid #6a4c18; }}
+QLabel#commitProblem[tone="error"] {{ color: {C.REMOVED}; background: #1c0b11; border-color: #6b2033; }}
 
 QTabWidget::pane {{ border: 0; border-top: 1px solid {C.LINE}; background: {C.CODE}; top: -1px; }}
 QTabBar {{ qproperty-drawBase: 0; }}
@@ -191,6 +204,13 @@ QTabBar::tab {{ background: transparent; color: {C.DIM}; padding: 7px 14px 8px 1
 QTabBar::tab:selected {{ color: {C.TEXT}; border-bottom-color: {C.SIGNAL}; }}
 QTabBar::tab:hover:!selected {{ color: {C.TEXT}; border-bottom-color: {C.LINE_STRONG}; }}
 QTabBar::tab:disabled {{ color: {C.FAINT}; }}
+QTabBar#patches {{ background: transparent; }}
+QTabBar#patches::tab {{ font-family: {m}; font-size: 9pt; color: {C.DIM}; background: transparent; border: 1px solid transparent; border-bottom: 0; border-top-left-radius: 5px; border-top-right-radius: 5px; padding: 8px 8px 10px 10px; margin: 6px 2px 0 0; min-width: 60px; max-width: 260px; }}
+QTabBar#patches::tab:selected {{ color: {C.TEXT}; background: {C.VOID}; border-color: {C.LINE}; border-top: 2px solid {C.SIGNAL}; }}
+QTabBar#patches::tab:hover:!selected {{ color: {C.TEXT}; background: {C.RAISED}; }}
+QTabBar#patches::close-button {{ image: url("{_asset("close.svg")}"); subcontrol-position: right; width: 12px; height: 12px; margin-left: 4px; }}
+QTabBar#patches::close-button:hover {{ background: {C.HOVER}; border-radius: 3px; }}
+QTabBar#patches QToolButton {{ background: {C.PANEL}; border: 0; padding: 0 2px; }}
 
 QSplitter::handle {{ background: {C.LINE}; }}
 QSplitter::handle:horizontal {{ width: 1px; }}
@@ -247,7 +267,7 @@ STYLE = stylesheet()
 class SyntaxStyle(Style):
     """Code colors tuned to stay readable on the red and green diff backgrounds."""
 
-    name = "patchtorepo"
+    name = "patch2repo"
     background_color = C.CODE
     styles = {
         Token: C.TEXT,

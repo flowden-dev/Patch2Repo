@@ -5,7 +5,9 @@ the syntax highlighting. The Git engine is independent of the UI.
 
 ## Review lifecycle
 
-1. Read a bounded immutable patch byte string. Validate every path and compare
+1. Expand what the user opened into patches: a file, the patches inside a ZIP
+   archive (read in memory, never extracted) or the shallowest patches in a folder.
+   Read each one as a bounded immutable byte string. Validate every path and compare
    the parsed file inventory with Git's NUL-delimited inventory.
 2. Inspect saved repositories in a bounded background pool. Only a unique
    compatible repository is automatically selected; ties require a choice.
@@ -27,38 +29,72 @@ the syntax highlighting. The Git engine is independent of the UI.
    every target change invalidates the preview, including while editing a draft.
 7. Save a recovery bundle before invoking Git. Apply without staging or commits;
    verify output bytes and preserve diagnostic details, including I/O failures.
+8. On Commit, take the application lock again and build a commit plan: the patch's
+   paths that differ from HEAD, new files to add, files ignored by `.gitignore`,
+   files that had local edits before the patch and files changed after Apply. The
+   user confirms the plan when it has warnings; the plan is recomputed under the lock
+   and must match what the user accepted.
+9. Mark new files with `git add --intent-to-add`, then run `git commit --only` with
+   the patch's paths from stdin and the message from a file. Other staged work is
+   untouched. If Git refuses the commit, the intent-to-add marks are removed again.
+10. Push only on request, with a plain `git push` to the configured upstream.
 
 ## Boundaries
 
 | Module | Responsibility |
 | --- | --- |
+| `sources.py` | Patch files, ZIP bundles and folders to patches, report order |
 | `patch.py` | Immutable patch, strict paths, supported format inventory |
 | `binary.py` | Bounded validation of Git binary payloads |
 | `git.py` | Git discovery, shell-free processes, environment, timeouts |
-| `engine.py` | Checks, sandbox preview, repository detection, guarded apply |
+| `engine.py` | Checks, sandbox preview, repository detection, guarded apply, commit and push |
 | `notes.py` | Delivery report and format-patch commit message parsing |
 | `storage.py` | SQLite preferences/history, legacy import, recovery data |
-| `integration.py` | Per-user Explorer verb, quoting, removal and old copy cleanup |
-| `desktop.py` | Title bars, Explorer reveal, external editor commands |
+| `integration.py` | Per-user Explorer verbs per kind, quoting, removal and old copy cleanup |
+| `desktop.py` | Title bars, Explorer reveal, editor detection and commands |
 | `diff.py` | Bounded diff alignment and syntax spans |
 | `theme.py`, `icons.py` | Palette, bundled fonts, style sheet, SVG icon engine |
 | `widgets.py` | Code editor, gutters, synchronized diff panes |
 | `overview.py` | Integrated change scrollbars, cached markers and count rendering |
-| `components.py` | Status banner, scan strip, repository picker, file checklist, notes view |
+| `components.py` | Status banner, scan strip, repository picker, file checklist, notes and commit views |
 | `dialogs.py` | Settings, About and keyboard shortcut dialogs |
-| `window.py` | Background jobs, review state, actions and feedback |
+| `review.py` | One patch tab: background jobs, review state, apply, commit and push |
+| `window.py` | Patch tabs, job coordination between tabs, batch actions, settings |
 | `app.py` | Arguments, startup, styling and single-instance handoff |
 
-`patch`, `binary`, `git`, `engine`, `notes`, `storage` and `diff` import no Qt widgets.
+`patch`, `binary`, `git`, `engine`, `notes`, `sources`, `storage` and `diff` import no Qt widgets.
 
 Preference connections commit or roll back within a scope and close immediately.
 Related settings are committed together; live UI settings change only after the
 transaction succeeds. Failures remain visible in the status banner and Log tab.
 
-## Review flow in the window
+## Tabs and background jobs
 
-Operations that touch Git or preferences run one at a time as a `Job` and disable
-the controls that could change their inputs. Rendering a file comparison runs in
+Each open patch is a `ReviewTab` with its own review state. Operations that touch
+Git or preferences run one at a time per tab as a `Job` and disable the controls
+that could change their inputs. Before a job starts, the window decides whether it
+may run next to the jobs of other tabs:
+
+| Job | Waits while another tab runs |
+| --- | --- |
+| Write (apply, commit, push) | Any write, any scan, or any job on the same repository |
+| Scan of all saved repositories | Any write |
+| Check of one repository | A write to that repository |
+| Draft parsing | Nothing |
+
+A waiting job starts as soon as the blocking job finishes. Window-wide jobs (Git
+discovery, saving settings, Explorer integration) pause all tab jobs.
+
+After a tab writes to a repository, every other tab with a review of that
+repository checks again. When the new preview has the same bytes, the review marks
+and confirmation stay; otherwise the review starts over. Tabs that found no fitting
+repository scan again, which is how a numbered part becomes ready after the part
+before it is applied. Batch apply and batch commit call the same tab methods one
+after another and wait for each tab's whole apply, commit and push chain.
+
+## Review flow in a tab
+
+Rendering a file comparison runs in
 separate render jobs that never block the UI. Each render carries a generation
 number and the review it was built from; results for a stale generation or a
 replaced review are dropped. After a file renders, the next visible file is
@@ -74,8 +110,10 @@ shown as escaped plain text with `code` spans.
 
 ## Safety contract
 
-No reset, stash, commit, push, fetch, staging, partial apply, automatic reversal,
-whitespace repair, permissive ownership override or three-way fallback. Git is
+No reset, stash, fetch, amend, force push, partial apply, automatic reversal,
+whitespace repair, permissive ownership override or three-way fallback. Apply never
+stages or commits. Commit and push happen only on a user action; a commit names the
+patch's paths explicitly, so other staged work is never included. Git is
 responsible for hunk semantics. The Python parser is an additional inventory
 and path-safety gate, never a replacement patch engine. Original patch bytes
 are passed on stdin, so replacing the downloaded file cannot change a review.
@@ -107,9 +145,9 @@ blocking on Qt scrollbars. Qt's own viewport scroll and repaint notifications
 must run for both horizontal and vertical movement. Clamping the shorter pane
 does not feed its value back into the longer pane.
 
-The close-after-apply preference is persisted immediately and rolls back on save
-failure. Deferred automatic close runs only following verified application
-and checks for pending work/queued patches before closing.
+The commit, push and close options are persisted immediately and roll back on save
+failure. Close when done removes a tab only after its whole chain succeeded and the
+tab is idle, and closes the window only when no tabs or loads remain.
 
 ## Change overview and counts
 

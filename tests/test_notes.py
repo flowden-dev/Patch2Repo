@@ -2,7 +2,7 @@ import json
 
 from conftest import run
 
-from patchtorepo.notes import REPORT_NAME, load, parse_email, parse_report
+from patch2repo.notes import REPORT_NAME, load, parse_email, parse_report
 
 REPORT = {
     "schema": 1,

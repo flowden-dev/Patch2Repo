@@ -5,10 +5,10 @@ Usage: python scripts/demo.py [output-folder]   (default: docs/images)
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -18,10 +18,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
-from patchtorepo.app import configure
-from patchtorepo.components import ROLE_LABEL
-from patchtorepo.storage import Store
-from patchtorepo.window import TAB_NOTES, MainWindow
+from patch2repo.app import configure
+from patch2repo.components import ROLE_LABEL
+from patch2repo.storage import Store
+from patch2repo.window import TAB_COMMIT, TAB_NOTES, MainWindow
 
 FILES = {
     "src/ring_buffer.hpp": """#pragma once
@@ -201,10 +201,52 @@ int main() {
 """,
 }
 
+PACKER = {
+    "packer/pack.py": '''"""Pack loose assets into one archive."""
+
+import zipfile
+from pathlib import Path
+
+
+def pack(folder: Path, target: Path) -> int:
+    count = 0
+    with zipfile.ZipFile(target, "w") as archive:
+        for path in folder.rglob("*"):
+            archive.write(path, path.relative_to(folder))
+            count += 1
+    return count
+''',
+}
+
+PACKER_CHANGED = {
+    "packer/pack.py": '''"""Pack loose assets into one archive."""
+
+import zipfile
+from pathlib import Path
+
+SKIP = {".DS_Store", "Thumbs.db"}
+
+
+def pack(folder: Path, target: Path) -> int:
+    count = 0
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(folder.rglob("*")):
+            if path.is_dir() or path.name in SKIP:
+                continue
+            archive.write(path, path.relative_to(folder).as_posix())
+            count += 1
+    return count
+''',
+}
+
 REPORT = {
     "schema": 1,
-    "title": "Make the sample ring buffer thread safe",
+    "title": "Thread-safe ring buffer and cleaner asset packs",
     "status": {"state": "done"},
+    "repositories": [
+        {"name": "sensor-hub", "patch": "01-sensor-hub.patch"},
+        {"name": "asset-packer", "patch": "02-asset-packer.patch"},
+    ],
     "attention": [
         {
             "level": "required",
@@ -219,12 +261,17 @@ REPORT = {
     ],
     "summary": [
         {
-            "text": "`RingBuffer` locks a mutex in `push`, `pop` and `size`, so the hub can record from a sensor thread."
+            "label": "sensor-hub",
+            "text": "`RingBuffer` locks a mutex in `push`, `pop` and `size`, so the hub can record from a sensor thread.",
         },
         {
-            "text": "`SensorHub::average` returns 0 for a channel without samples instead of dividing by zero."
+            "label": "sensor-hub",
+            "text": "`SensorHub::average` returns 0 for a channel without samples instead of dividing by zero.",
         },
-        {"text": "The CSV exporter writes a header row and UTF-8 through the `csv` module."},
+        {
+            "label": "asset-packer",
+            "text": "Packs are compressed and sorted, and skip folders and system files.",
+        },
     ],
     "problems": [],
     "checks": [
@@ -234,13 +281,17 @@ REPORT = {
     ],
     "commits": [
         {
-            "patch": "sensor-hub.patch",
+            "patch": "01-sensor-hub.patch",
             "message": "Make the ring buffer thread safe\n\nThe hub records samples from the sensor thread while the UI drains them, so push, pop and size now share one mutex. average() no longer divides by zero for an empty channel, and the exporter writes real CSV with a header.",
-        }
+        },
+        {
+            "patch": "02-asset-packer.patch",
+            "message": "Compress packs and skip system files\n\nPacks were stored uncompressed, in file system order and with folder entries and Thumbs.db files inside. They are now deflated, sorted and limited to real assets.",
+        },
     ],
 }
 
-OTHER_REPOS = ("game-tools", "notes-cli", "shader-lab", "asset-packer", "dotfiles", "build-scripts")
+OTHER_REPOS = ("game-tools", "notes-cli", "shader-lab", "dotfiles", "build-scripts")
 
 
 def git(repo, *args):
@@ -256,7 +307,7 @@ def make_repo(folder: Path, name: str, files: dict) -> Path:
         ("core.autocrlf", "false"),
         ("user.name", "Demo"),
         ("user.email", "demo@example.invalid"),
-        ("core.hooksPath", str(folder / "empty-hooks")),
+        ("core.hooksPath", str(folder.parent / "empty-hooks")),
     ):
         git(repo, "config", key, value)
     for path, text in files.items():
@@ -268,31 +319,36 @@ def make_repo(folder: Path, name: str, files: dict) -> Path:
     return repo
 
 
-def build(folder: Path):
-    (folder / "empty-hooks").mkdir()
-    repo = make_repo(folder / "dev", "sensor-hub", FILES)
-    git(repo, "checkout", "-q", "-b", "feature/thread-safe-buffer")
-    for path, text in CHANGED.items():
+def changed_patch(repo: Path, changes: dict) -> bytes:
+    for path, text in changes.items():
         target = repo / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
     git(repo, "add", "-N", ".")
-    bundle = folder / "downloads/sensor-hub-fix"
-    bundle.mkdir(parents=True)
-    patch = bundle / "sensor-hub.patch"
-    patch.write_bytes(git(repo, "diff", "--binary"))
+    data = git(repo, "diff", "--binary")
     git(repo, "reset", "-q")
     git(repo, "checkout", "-q", "--", ".")
-    shutil.rmtree(repo / "tests")
+    git(repo, "clean", "-fdq")
+    return data
+
+
+def build(folder: Path):
+    (folder / "empty-hooks").mkdir()
+    hub = make_repo(folder / "dev", "sensor-hub", FILES)
+    git(hub, "checkout", "-q", "-b", "feature/thread-safe-buffer")
+    packer = make_repo(folder / "dev", "asset-packer", PACKER)
+    bundle = folder / "downloads" / "thread-safe-buffer.zip"
+    bundle.parent.mkdir(parents=True)
     data = json.dumps(REPORT).replace("<", "\\u003c")
-    (bundle / "__README.html").write_text(
-        f'<!doctype html><script type="application/json" id="report-data">{data}</script>',
-        encoding="utf-8",
-    )
-    others = []
-    for name in OTHER_REPOS:
-        others.append(make_repo(folder / "dev", name, {"README.md": f"# {name}\n"}))
-    return repo, patch, others
+    with zipfile.ZipFile(bundle, "w") as archive:
+        archive.writestr(
+            "__README.html",
+            f'<!doctype html><script type="application/json" id="report-data">{data}</script>',
+        )
+        archive.writestr("01-sensor-hub.patch", changed_patch(hub, CHANGED))
+        archive.writestr("02-asset-packer.patch", changed_patch(packer, PACKER_CHANGED))
+    others = [make_repo(folder / "dev", n, {"README.md": f"# {n}\n"}) for n in OTHER_REPOS]
+    return hub, packer, bundle, others
 
 
 def main():
@@ -300,67 +356,68 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     app = QApplication([])
     configure(app)
-    with tempfile.TemporaryDirectory(prefix="patchtorepo-demo-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="patch2repo-demo-") as temporary:
         folder = Path(temporary)
-        repo, patch, others = build(folder)
+        hub_repo, packer, bundle, others = build(folder)
         store = Store(folder / "settings")
-        for other in others[:3]:
-            store.remember(other)
-        store.remember(repo)
-        for other in others[3:]:
-            store.remember(other)
+        for repo in (*others[:3], packer, hub_repo, *others[3:]):
+            store.remember(repo)
         store.set("font_size", 10)
-        window = MainWindow(store, str(patch))
+        window = MainWindow(store, [str(bundle)])
         window.resize(1440, 860)
-        window.splitter.setSizes([300, 1140])
         window.show()
         shots = []
         state = {"step": 0}
 
         def label_paths():
-            for i in range(window.repos.count()):
-                path = Path(window.repos.itemData(i))
-                window.repos.setItemData(i, f"C:\\dev\\{path.name}", ROLE_LABEL)
-            window.repos.update()
+            for tab in window.tabs():
+                tab.splitter.setSizes([300, 1140])
+                for i in range(tab.repos.count()):
+                    path = Path(tab.repos.itemData(i))
+                    tab.repos.setItemData(i, f"C:\\dev\\{path.name}", ROLE_LABEL)
+                tab.repos.update()
 
         def save(name):
             label_paths()
             QApplication.processEvents()
-            image = window.grab()
             target = output / name
-            image.save(str(target))
+            window.grab().save(str(target))
             shots.append(target)
 
         def tick():
-            if not window.idle() or not window.review or not window.diff.rendered.left:
+            tabs = window.tabs()
+            if not window.idle() or len(tabs) < 2:
                 return
+            if not all(t.review and t.diff.rendered.left for t in tabs):
+                return
+            hub, packs = tabs
             step = state["step"]
             if step == 0:
-                index = next(
-                    i
-                    for i, c in enumerate(window.patch.files)
-                    if c.path.endswith("ring_buffer.hpp")
-                )
-                window._select_file(index)
+                window.select_tab(hub)
+                files = hub.patch.files
+                hub._select_file(next(i for i, c in enumerate(files) if c.path.endswith(".hpp")))
                 state["step"] = 1
             elif step == 1:
-                window.diff.navigate(1)
+                hub.diff.navigate(1)
                 save("review.png")
+                hub.set_page(TAB_NOTES)
+                save("notes.png")
+                hub.set_page(0)
+                for tab in tabs:
+                    for i in range(len(tab.patch.files)):
+                        tab._set_reviewed(i, True)
+                    tab.ack.setChecked(True)
+                files = hub.patch.files
+                hub._select_file(next(i for i, c in enumerate(files) if c.path.endswith(".cpp")))
                 state["step"] = 2
             elif step == 2:
-                window.tabs.setCurrentIndex(TAB_NOTES)
-                save("notes.png")
-                window.tabs.setCurrentIndex(0)
-                index = next(
-                    i for i, c in enumerate(window.patch.files) if c.path.endswith("export_csv.py")
-                )
-                window._select_file(index)
-                state["step"] = 3
-            elif step == 3:
-                for i in range(len(window.patch.files)):
-                    window._set_reviewed(i, True)
-                window.ack.setChecked(True)
                 save("ready.png")
+                window.select_tab(packs)
+                packs.apply()
+                state["step"] = 3
+            elif step == 3 and packs._applied:
+                packs.set_page(TAB_COMMIT)
+                save("commit.png")
                 timer.stop()
                 window.close()
                 app.quit()
@@ -368,9 +425,9 @@ def main():
         timer = QTimer(window)
         timer.timeout.connect(tick)
         timer.start(120)
-        QTimer.singleShot(30000, app.quit)
+        QTimer.singleShot(40000, app.quit)
         app.exec()
-    if len(shots) < 3:
+    if len(shots) < 4:
         print("Screenshot capture did not complete.", file=sys.stderr)
         return 1
     for shot in shots:

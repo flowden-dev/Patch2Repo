@@ -1,5 +1,5 @@
-from patchtorepo.diff import decode, render, utf16_length
-from patchtorepo.engine import FileState
+from patch2repo.diff import decode, render, utf16_length
+from patch2repo.engine import FileState
 
 
 def test_alignment_preserves_real_line_numbers_and_empty_placeholders():
@@ -40,3 +40,11 @@ def test_display_encoding_does_not_change_bytes():
 def test_eof_only_change_has_visible_explanation():
     result = render(FileState("x", b"abc"), FileState("x", b"abc\n"), "x")
     assert "Byte-level" in result.note
+
+
+def test_yaml_and_other_custom_tokens_are_colored_without_errors():
+    text = "name: CI\non:\n  push:\njobs:\n  test:\n    runs-on: ubuntu-24.04\n"
+    state = FileState("ci.yml", text.encode())
+    result = render(state, FileState("ci.yml", text.replace("24.04", "26.04").encode()), "ci.yml")
+    assert result.changes
+    assert any(line.syntax for line in result.left)

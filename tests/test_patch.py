@@ -1,7 +1,7 @@
 import pytest
 from conftest import run
 
-from patchtorepo.patch import MAX_PATCH_BYTES, Patch, PatchError, safe_path, unquote
+from patch2repo.patch import MAX_PATCH_BYTES, Patch, PatchError, safe_path, unquote
 
 
 @pytest.mark.parametrize(

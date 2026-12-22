@@ -1,10 +1,11 @@
-"""Review actual working files, then apply only the reviewed transformation."""
+"""Review actual working files, apply only the reviewed transformation, then commit it on request."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
 import threading
@@ -16,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .git import Git
-from .patch import Patch, PatchError
+from .patch import Patch, PatchError, replace_block
 from .storage import path_key, repository_lock
 
 MAX_FILE_BYTES = 32 * 1024 * 1024
@@ -69,6 +70,7 @@ class Review:
     after: tuple[FileState, ...]
     diagnostics: str
     attribute_digest: str
+    dirty: tuple[str, ...] = ()
 
     def pair(self, index: int) -> tuple[FileState, FileState]:
         change = self.patch.files[index]
@@ -90,6 +92,118 @@ class ApplyError(PatchError):
         self.backup = backup
 
 
+class CommitError(PatchError):
+    pass
+
+
+@dataclass(frozen=True)
+class CommitPlan:
+    """What a commit of a review's files would contain right now."""
+
+    root: Path
+    branch: str
+    upstream: str
+    paths: tuple[str, ...]
+    untracked: tuple[str, ...]
+    ignored: tuple[str, ...]
+    dirty: tuple[str, ...]
+    edited: tuple[str, ...]
+    problem: str = ""
+
+    @property
+    def empty(self) -> bool:
+        return not self.problem and not self.paths
+
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        notes = []
+        if self.dirty:
+            notes.append(
+                "Already changed before the patch, so the commit includes those edits too: "
+                + ", ".join(self.dirty[:6])
+                + (" …" if len(self.dirty) > 6 else "")
+            )
+        if self.edited:
+            notes.append(
+                "Changed after Apply, committed as they are now: "
+                + ", ".join(self.edited[:6])
+                + (" …" if len(self.edited) > 6 else "")
+            )
+        if self.ignored:
+            notes.append(
+                "Matched by .gitignore and left out of the commit: "
+                + ", ".join(self.ignored[:6])
+                + (" …" if len(self.ignored) > 6 else "")
+            )
+        return tuple(notes)
+
+    def same_content(self, other: CommitPlan) -> bool:
+        return (
+            self.root,
+            self.branch,
+            self.paths,
+            self.untracked,
+            self.ignored,
+            self.dirty,
+            self.edited,
+            self.problem,
+        ) == (
+            other.root,
+            other.branch,
+            other.paths,
+            other.untracked,
+            other.ignored,
+            other.dirty,
+            other.edited,
+            other.problem,
+        )
+
+
+@dataclass(frozen=True)
+class Committed:
+    oid: str
+    short: str
+    branch: str
+    subject: str
+    clean: bool
+    output: str
+
+
+@dataclass(frozen=True)
+class Pushed:
+    branch: str
+    upstream: str
+    output: str
+
+
+def commit_message(text: str) -> str:
+    """Normalize line endings and outer blank lines; refuse a message without a subject."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        raise CommitError("Write a commit message first.")
+    return "\n".join(line.rstrip() for line in lines) + "\n"
+
+
+def _chunks(paths, limit: int = 6000):
+    chunk, size = [], 0
+    for path in paths:
+        if chunk and size + len(path) > limit:
+            yield chunk
+            chunk, size = [], 0
+        chunk.append(path)
+        size += len(path) + 3
+    if chunk:
+        yield chunk
+
+
+def _nul_paths(paths) -> bytes:
+    return b"".join(p.encode("utf-8") + b"\0" for p in paths)
+
+
 def _digest_file(path: Path) -> str:
     if not path.exists():
         return "missing"
@@ -101,7 +215,7 @@ REPARSE_POINT = 0x400
 NAME_SURROGATE = 0x20000000
 
 
-def _is_link(info: os.stat_result) -> bool:
+def is_link(info: os.stat_result) -> bool:
     """Symlinks and junctions redirect paths; OneDrive and dedup reparse points do not."""
     if stat.S_ISLNK(info.st_mode):
         return True
@@ -121,7 +235,7 @@ def _safe_target(root: Path, relative: str) -> Path:
             st = current.lstat()
         except FileNotFoundError:
             continue
-        if _is_link(st):
+        if is_link(st):
             raise PatchError(f"Symlink or junction in affected path: {relative}")
         last = i == len(parts) - 1
         if last:
@@ -431,7 +545,7 @@ class Engine:
         if status != "ready":
             hint = eol_hint(patch, before) if status == "conflict" else ""
             raise PatchError(diagnostics + (f"\n{hint}" if hint else ""))
-        with tempfile.TemporaryDirectory(prefix="patch-to-repo-preview-") as directory:
+        with tempfile.TemporaryDirectory(prefix="patch2repo-preview-") as directory:
             sandbox = Path(directory).resolve()
             for file in (*before, *support):
                 if file.content is not None:
@@ -465,7 +579,260 @@ class Engine:
             raise PatchError("Repository changed during preview. Run Check again.")
         if before == after:
             raise PatchError("The patch produces no working-file changes.")
-        return Review(patch, repo, before, after, diagnostics, attributes)
+        dirty = self.local_changes(repo, before)
+        return Review(patch, repo, before, after, diagnostics, attributes, dirty)
+
+    def rebuild(self, review: Review, index: int, content: bytes) -> Patch:
+        """Return the patch with one file's section regenerated so it produces content.
+
+        Git hashes both sides with the repository's own attributes and configuration,
+        into a throwaway object store, so the repository itself is never written."""
+        from .edits import edit_blocker, modes
+
+        patch = review.patch
+        change = patch.files[index]
+        blocker = edit_blocker(change)
+        if blocker:
+            raise PatchError(blocker)
+        repo = review.repo
+        path = change.path
+        before = next(state for state in review.before if state.path == path)
+        old_mode, new_mode = modes(change)
+        support_paths = tuple(p for p in attribute_paths((path,)) if p != path)
+        validate_boundaries(repo, support_paths)
+        with tempfile.TemporaryDirectory(prefix="patch2repo-edit-") as directory:
+            folder = Path(directory).resolve()
+            sandbox = folder / "tree"
+            sandbox.mkdir()
+            for state in snapshot(repo.root, support_paths):
+                if state.content is not None:
+                    target = sandbox / state.path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(state.content)
+            env = {
+                "GIT_OBJECT_DIRECTORY": str(folder / "objects"),
+                "GIT_INDEX_FILE": str(folder / "index"),
+            }
+            route = [f"--git-dir={repo.git_dir}", f"--work-tree={sandbox}"]
+            route += ["-c", "core.safecrlf=false", "--literal-pathspecs"]
+            if repo.attributes_file is not None:
+                route += ["-c", f"core.attributesFile={repo.attributes_file}"]
+            for name in repo.filter_drivers:
+                route += ["-c", f"filter.{name}.clean=", "-c", f"filter.{name}.required=false"]
+            (folder / "objects").mkdir()
+
+            def git(*args, data=None):
+                return self.git.run(sandbox, *route, *args, data=data, extra_env=env).require()
+
+            def tree(mode: str, data: bytes | None) -> str:
+                git("read-tree", "--empty")
+                if data is not None:
+                    oid = git("hash-object", "-w", f"--path={path}", "--stdin", data=data)
+                    blob = oid.stdout.decode().strip()
+                    git("update-index", "--add", "--cacheinfo", f"{mode},{blob},{path}")
+                return git("write-tree").stdout.decode().strip()
+
+            first = tree(old_mode, before.content)
+            second = tree(new_mode, content)
+            block = git(
+                "diff",
+                "--binary",
+                "--full-index",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                first,
+                second,
+                "--",
+                path,
+            ).stdout
+        data = replace_block(patch, index, block)
+        if not re.search(rb"(?m)^diff --git ", data):
+            raise PatchError("After this edit the patch would change nothing.")
+        return Patch.parse(data, patch.name)
+
+    def _listed(self, root: Path, args: tuple[str, ...], paths) -> set[str]:
+        found = set()
+        for chunk in _chunks(paths):
+            result = self.git.run(root, "--literal-pathspecs", *args, "--", *chunk).require()
+            found.update(
+                p.decode("utf-8", "surrogateescape") for p in result.stdout.split(b"\0") if p
+            )
+        return found
+
+    def local_changes(self, repo: RepoState, before: tuple[FileState, ...]) -> tuple[str, ...]:
+        """Paths whose working copy already differed from HEAD before the patch."""
+        paths = [state.path for state in before]
+        existing = [state.path for state in before if state.content is not None]
+        tracked = self._listed(repo.root, ("ls-files", "-z"), paths)
+        changed = set(existing) - tracked
+        if repo.head:
+            changed |= self._listed(
+                repo.root, ("diff", "--name-only", "-z", "--no-renames", "HEAD"), paths
+            )
+        else:
+            changed |= set(existing)
+        return tuple(p for p in paths if p in changed)
+
+    def commit_plan(self, review: Review) -> CommitPlan:
+        repo = self.repo_state(review.repo.root)
+        root = repo.root
+        branch = repo.branch.decode("utf-8", "replace").strip()
+        paths = review.patch.paths
+        problem = ""
+        if not branch:
+            problem = "HEAD is detached. Check out a branch before committing."
+        identity = self.git.run(root, "var", "GIT_COMMITTER_IDENT")
+        if identity.code and not problem:
+            problem = (
+                "Git does not know your name and email yet. Set them once with "
+                'git config --global user.name "Your Name" and '
+                "git config --global user.email you@example.com."
+            )
+        upstream = self.git.run(
+            root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
+        )
+        tracked = self._listed(root, ("ls-files", "-z"), paths)
+        present = {p for p in paths if _safe_target(root, p).exists()}
+        untracked = [p for p in paths if p in present and p not in tracked]
+        ignored: set[str] = set()
+        if untracked:
+            check = self.git.run(
+                root,
+                "check-ignore",
+                "-z",
+                "--no-index",
+                "--stdin",
+                data=_nul_paths(untracked),
+            )
+            if check.code not in (0, 1):
+                check.require()
+            ignored = {p.decode("utf-8", "surrogateescape") for p in check.stdout.split(b"\0") if p}
+        candidates = [p for p in paths if (p in tracked or p in present) and p not in ignored]
+        if repo.head:
+            differing = self._listed(
+                root, ("diff", "--name-only", "-z", "--no-renames", "HEAD"), candidates
+            )
+        else:
+            differing = set(candidates)
+        commit_paths = tuple(
+            p for p in candidates if p in differing or (p in present and p not in tracked)
+        )
+        current = dict(zip(paths, snapshot(root, paths), strict=True))
+        expected = {state.path: state for state in review.after}
+        edited = tuple(
+            p for p in paths if p in expected and current[p].content != expected[p].content
+        )
+        return CommitPlan(
+            root,
+            branch,
+            upstream.stdout.decode("utf-8", "replace").strip() if upstream.code == 0 else "",
+            commit_paths,
+            tuple(p for p in untracked if p not in ignored),
+            tuple(sorted(ignored)),
+            tuple(p for p in review.dirty if p in commit_paths),
+            tuple(p for p in edited if p in commit_paths),
+            problem,
+        )
+
+    def commit(self, review: Review, message: str, accepted: CommitPlan) -> Committed:
+        """Commit only the review's files, as accepted by the user, with git commit."""
+        text = commit_message(message)
+        with repository_lock(self.data_dir, review.repo.root):
+            plan = self.commit_plan(review)
+            if plan.problem:
+                raise CommitError(plan.problem)
+            if not plan.same_content(accepted):
+                raise CommitError(
+                    "The files changed while the commit was being prepared. Nothing was committed. Try again."
+                )
+            if plan.empty:
+                raise CommitError("Nothing to commit. These files already match the last commit.")
+            root = plan.root
+            added = plan.untracked
+            if added:
+                self.git.run(
+                    root,
+                    "--literal-pathspecs",
+                    "add",
+                    "--intent-to-add",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                    data=_nul_paths(added),
+                ).require()
+            with tempfile.TemporaryDirectory(prefix="patch2repo-commit-") as folder:
+                message_file = Path(folder) / "message.txt"
+                message_file.write_bytes(text.encode("utf-8"))
+                result = self.git.run(
+                    root,
+                    "--literal-pathspecs",
+                    "-c",
+                    "i18n.commitEncoding=UTF-8",
+                    "commit",
+                    f"--file={message_file}",
+                    "--cleanup=whitespace",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                    data=_nul_paths(plan.paths),
+                    timeout=300,
+                )
+            if result.code:
+                if added:
+                    self.git.run(
+                        root,
+                        "--literal-pathspecs",
+                        "rm",
+                        "--cached",
+                        "--quiet",
+                        "--ignore-unmatch",
+                        "--pathspec-from-file=-",
+                        "--pathspec-file-nul",
+                        data=_nul_paths(added),
+                    )
+                raise CommitError(
+                    "Git did not create the commit. Nothing was committed.\n" + result.detail
+                )
+            oid = self.git.run(root, "rev-parse", "HEAD").require().stdout.decode().strip()
+            short = (
+                self.git.run(root, "rev-parse", "--short", "HEAD").require().stdout.decode().strip()
+            )
+            remaining = self._listed(
+                root, ("diff", "--name-only", "-z", "--no-renames", "HEAD"), plan.paths
+            )
+            return Committed(
+                oid,
+                short,
+                plan.branch,
+                text.split("\n", 1)[0],
+                not remaining,
+                result.detail,
+            )
+
+    def push(self, root: Path) -> Pushed:
+        """Push the current branch to its upstream. Never forces and never sets an upstream."""
+        repo = self.repo_state(root)
+        branch = repo.branch.decode("utf-8", "replace").strip()
+        if not branch:
+            raise CommitError("HEAD is detached, so there is no branch to push.")
+        upstream = self.git.run(
+            repo.root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
+        )
+        if upstream.code:
+            raise CommitError(
+                f"{branch} has no upstream branch yet. Publish it once from your Git client, "
+                f"or run git push -u origin {branch}."
+            )
+        result = self.git.run(repo.root, "push", "--porcelain", timeout=180, prompts=True)
+        if result.code:
+            detail = result.detail
+            hint = ""
+            if "[rejected]" in detail or "non-fast-forward" in detail or "fetch first" in detail:
+                hint = "The remote has commits you do not have yet. Pull them in your Git client, then push again.\n"
+            raise CommitError("The push failed. Your commit is safe locally.\n" + hint + detail)
+        return Pushed(branch, upstream.stdout.decode("utf-8", "replace").strip(), result.detail)
 
     def _backup(self, review: Review) -> Path:
         folder = self.data_dir / "backups"

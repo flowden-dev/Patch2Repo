@@ -3,11 +3,11 @@ from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QLabel, QMessageBox
 from test_ui import make_window, ready
 
-from patchtorepo.diff import Line, Rendered
-from patchtorepo.engine import Applied
-from patchtorepo.patch import PatchError
-from patchtorepo.widgets import DiffView
-from patchtorepo.window import MainWindow
+from patch2repo.diff import Line, Rendered
+from patch2repo.engine import Applied
+from patch2repo.patch import PatchError
+from patch2repo.widgets import DiffView
+from patch2repo.window import MainWindow
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
@@ -34,21 +34,27 @@ def test_partner_editor_scrolls_without_focus_change(qtbot, side, axis):
     assert updates.count() > 1
 
 
-@pytest.mark.parametrize("enabled,queued", [(False, False), (True, False), (True, True)])
-def test_close_after_verified_apply(qtbot, tmp_path, repo, patch, enabled, queued):
+@pytest.mark.parametrize("enabled,second", [(False, False), (True, False), (True, True)])
+def test_close_when_done_after_verified_apply(qtbot, tmp_path, repo, patch, enabled, second):
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    window.close_after_apply.setChecked(enabled)
-    if queued:
-        window.enqueue(str(tmp_path / "next.patch"))
-    window.ack.setChecked(True)
-    window.apply()
-    qtbot.waitUntil(lambda: window._job is None and window._applied)
-    if enabled and not queued:
+    tab = ready(qtbot, window)
+    window.set_option("close_after_apply", enabled)
+    if second:
+        other = tmp_path / "other.patch"
+        other.write_bytes(patch.data)
+        window.open_path(str(other))
+        qtbot.waitUntil(lambda: window.tab_count() == 2 and window.idle(), timeout=10000)
+        window.select_tab(tab)
+    tab.ack.setChecked(True)
+    tab.apply()
+    qtbot.waitUntil(lambda: tab._job is None and tab._applied, timeout=10000)
+    if enabled and not second:
         qtbot.waitUntil(lambda: not window.isVisible())
     else:
         qtbot.wait(30)
         assert window.isVisible()
+    if enabled and second:
+        qtbot.waitUntil(lambda: window.tab_count() == 1)
     assert b"return 2" in (repo / "hello.cpp").read_bytes()
 
 
@@ -57,8 +63,8 @@ def test_close_option_does_not_hide_apply_problems(
     qtbot, tmp_path, repo, patch, monkeypatch, result
 ):
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    window.close_after_apply.setChecked(True)
+    tab = ready(qtbot, window)
+    window.set_option("close_after_apply", True)
 
     def apply(_):
         if result == "failure":
@@ -66,25 +72,29 @@ def test_close_option_does_not_hide_apply_problems(
         return Applied(tmp_path / "backup.zip", "verification mismatch", False)
 
     monkeypatch.setattr(window.engine, "apply", apply)
-    window.ack.setChecked(True)
-    window.apply()
-    qtbot.waitUntil(lambda: window._job is None)
+    tab.ack.setChecked(True)
+    tab.apply()
+    qtbot.waitUntil(lambda: tab._job is None)
     qtbot.wait(30)
     assert window.isVisible()
-    assert not window.apply_button.isEnabled()
+    assert window.tab_count() == 1
+    assert tab.status.tone in ("warn", "error")
+    if result == "failure":
+        assert not tab.apply_button.isEnabled()
 
 
-def test_close_preference_persists_and_save_failure_reverts(
-    qtbot, tmp_path, repo, patch, monkeypatch
-):
+def test_options_persist_and_save_failure_reverts(qtbot, tmp_path, repo, patch, monkeypatch):
     window = make_window(qtbot, tmp_path, repo, patch)
     ready(qtbot, window)
-    window.close_after_apply.setChecked(True)
+    window._option_actions["close_after_apply"].setChecked(True)
+    window._option_actions["commit_after_apply"].setChecked(True)
     other = MainWindow(window.store)
     qtbot.addWidget(other)
     other.show()
     qtbot.waitUntil(lambda: other._job is None and other.engine is not None)
-    assert other.close_after_apply.isChecked()
+    assert other.option("close_after_apply")
+    assert other.option("commit_after_apply")
+    assert not other.option("push_after_commit")
     other.close()
 
     def fail(*args):
@@ -92,18 +102,32 @@ def test_close_preference_persists_and_save_failure_reverts(
 
     monkeypatch.setattr(window.store, "set", fail)
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
-    window.close_after_apply.setChecked(False)
-    assert window.close_after_apply.isChecked()
-    assert "could not be saved" in window.status_label.text()
+    window._option_actions["close_after_apply"].setChecked(False)
+    assert window._option_actions["close_after_apply"].isChecked()
+    assert window.option("close_after_apply")
+    assert "could not be saved" in window.current_tab().status_label.text()
+
+
+def test_primary_label_follows_commit_options(qtbot, tmp_path, repo, patch):
+    window = make_window(qtbot, tmp_path, repo, patch)
+    tab = ready(qtbot, window)
+    tab.commit_panel.editor.setPlainText("Return two")
+    assert tab.apply_button.text().strip() == "Apply patch"
+    window.set_option("commit_after_apply", True)
+    assert tab.apply_button.text().strip() == "Apply & commit"
+    window.set_option("push_after_commit", True)
+    assert tab.apply_button.text().strip() == "Apply, commit & push"
+    tab.commit_panel.editor.setPlainText("")
+    assert tab.apply_button.text().strip() == "Apply patch"
 
 
 def test_footer_controls_are_adjacent_and_tagline_removed(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
+    tab = ready(qtbot, window)
     window.resize(960, 620)
     qtbot.wait(30)
     assert not any(label.text() == "Review. Check. Apply." for label in window.findChildren(QLabel))
-    ack_right = window.ack.mapTo(window, window.ack.rect().topRight()).x()
-    apply_left = window.apply_button.mapTo(window, window.apply_button.rect().topLeft()).x()
+    ack_right = tab.ack.mapTo(window, tab.ack.rect().topRight()).x()
+    apply_left = tab.apply_button.mapTo(window, tab.apply_button.rect().topLeft()).x()
     assert 0 <= apply_left - ack_right <= 25
-    assert window.ack.nextInFocusChain() == window.apply_button
+    assert tab.ack.nextInFocusChain() == tab.apply_button

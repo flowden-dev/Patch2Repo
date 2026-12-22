@@ -3,9 +3,9 @@ from conftest import run
 from PySide6.QtWidgets import QMessageBox
 from test_ui import make_window, ready
 
-from patchtorepo.diff import render
-from patchtorepo.engine import ApplyError, FileState
-from patchtorepo.patch import Patch, PatchError
+from patch2repo.diff import render
+from patch2repo.engine import ApplyError, FileState
+from patch2repo.patch import Patch, PatchError
 
 ADDITION = (
     b"diff --git a/new.txt b/new.txt\nnew file mode 100644\n"
@@ -24,33 +24,34 @@ def test_preview_matches_repository_line_endings(engine, repo, source):
     assert engine.apply(review).verified
 
 
-def test_failed_queued_open_keeps_draft_guard(qtbot, tmp_path, repo, patch, monkeypatch):
-    window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    window._edit_draft()
-    edited = window.source.toPlainText().replace("return 2", "return 3")
-    window.source.setPlainText(edited)
-    window.enqueue(str(tmp_path / "missing.patch"))
+def test_failed_open_keeps_draft_guard(qtbot, tmp_path, repo, patch, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Discard)
-    window._open_next()
-    qtbot.waitUntil(lambda: window._job is None, timeout=10000)
-    assert window.source.toPlainText() == edited
-    assert window._draft_dirty
-    assert not window.ack.isEnabled()
-    assert not window.apply_button.isEnabled()
+    window = make_window(qtbot, tmp_path, repo, patch)
+    tab = ready(qtbot, window)
+    tab._edit_draft()
+    edited = tab.source_view.toPlainText().replace("return 2", "return 3")
+    tab.source_view.setPlainText(edited)
+    window.open_path(str(tmp_path / "missing.patch"))
+    qtbot.waitUntil(window.idle, timeout=10000)
+    assert window.tab_count() == 1
+    assert "no longer exists" in tab.status_label.text()
+    assert tab.source_view.toPlainText() == edited
+    assert tab._draft_dirty
+    assert not tab.ack.isEnabled()
+    assert not tab.apply_button.isEnabled()
 
 
 def test_open_larger_patch_with_active_filter(qtbot, tmp_path, repo, patch, monkeypatch):
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    window.file_filter.setText("hello")
-    monkeypatch.setattr(window, "detect", lambda: None)
+    tab = ready(qtbot, window)
+    tab.file_filter.setText("hello")
+    monkeypatch.setattr(tab, "detect", lambda: None)
     with qtbot.captureExceptions() as errors:
-        window._loaded(Patch.parse(patch.data + ADDITION))
+        tab._loaded(Patch.parse(patch.data + ADDITION))
     assert not errors
-    assert window.files.topLevelItemCount() == 2
-    assert not window.file_filter.text()
-    assert all(not window.files.topLevelItem(i).isHidden() for i in range(2))
+    assert tab.files.topLevelItemCount() == 2
+    assert not tab.file_filter.text()
+    assert all(not tab.files.topLevelItem(i).isHidden() for i in range(2))
 
 
 @pytest.mark.parametrize("control", ["\x0c", "\u2028", "\u2029", "\x85"])
@@ -65,12 +66,12 @@ def test_unicode_separators_keep_review_line_numbers(control):
 
 def test_find_deleted_code_after_focusing_search(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    window.diff.left.setFocus()
-    window.find_text.setText("return 1")
-    window.find_text.setFocus()
-    window._find()
-    assert window.diff.left.textCursor().selectedText() == "return 1"
+    tab = ready(qtbot, window)
+    tab.diff.left.setFocus()
+    tab.find_text.setText("return 1")
+    tab.find_text.setFocus()
+    tab._find()
+    assert tab.diff.left.textCursor().selectedText() == "return 1"
 
 
 @pytest.mark.parametrize("location", ["nested", "info", "global", "relative", "index"])
@@ -213,7 +214,7 @@ def test_attributes_changed_during_backup_block_write(engine, repo, monkeypatch)
 
 
 def test_unicode_controls_have_visible_labels_in_qt(qtbot):
-    from patchtorepo.widgets import DiffView
+    from patch2repo.widgets import DiffView
 
     view = DiffView()
     qtbot.addWidget(view)
@@ -238,30 +239,30 @@ def test_utf16_metadata_reports_real_line_endings():
 
 def test_unrepresentable_patch_source_is_read_only(qtbot, tmp_path, repo, patch, monkeypatch):
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    monkeypatch.setattr(window, "detect", lambda: None)
+    tab = ready(qtbot, window)
+    monkeypatch.setattr(tab, "detect", lambda: None)
     raw = patch.data.replace(b"+    return 2;", "+    return 2; // a\u2029b".encode())
-    window._loaded(Patch.parse(raw))
-    assert not window._draft_editable
-    assert window.source.isReadOnly()
-    assert "⟦U+2029⟧" in window.source.toPlainText()
-    assert window.patch.data == raw
+    tab._loaded(Patch.parse(raw))
+    assert not tab._draft_editable
+    assert tab.source_view.isReadOnly()
+    assert "⟦U+2029⟧" in tab.source_view.toPlainText()
+    assert tab.patch.data == raw
 
 
 def test_render_failure_clears_stale_code_and_apply(qtbot, tmp_path, repo, patch, monkeypatch):
-    from patchtorepo import window as module
+    from patch2repo import review as module
 
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    window.ack.setChecked(True)
+    tab = ready(qtbot, window)
+    tab.ack.setChecked(True)
 
     def fail(*args):
         raise ValueError("simulated rendering failure")
 
     monkeypatch.setattr(module, "render", fail)
-    window._render_cache.clear()
-    window._file_changed(window.files.currentItem(), None)
+    tab._render_cache.clear()
+    tab._file_changed(tab.files.currentItem(), None)
     qtbot.waitUntil(window.idle, timeout=10000)
-    assert window.review is None
-    assert not window.apply_button.isEnabled()
-    assert not window.diff.right.toPlainText()
+    assert tab.review is None
+    assert not tab.apply_button.isEnabled()
+    assert not tab.diff.right.toPlainText()

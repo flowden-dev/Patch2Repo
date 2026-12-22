@@ -146,6 +146,17 @@ PATHS: dict[str, tuple[str, ...]] = {
     ),
     "hash": ("M5 9h15 M4 15h15 M10 3.5 8 20.5 M16 3.5l-2 17",),
     "power": ("M12 3v8", "M6.6 6.6a7.75 7.75 0 1 0 10.8 0"),
+    "upload": (
+        "M12 15.5V4.5 M7.5 9 12 4.5 16.5 9",
+        "M4.5 15v3a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-3",
+    ),
+    "archive": (
+        "M3.5 4.5h17v4h-17z",
+        "M5 8.5v10a1.5 1.5 0 0 0 1.5 1.5h11a1.5 1.5 0 0 0 1.5-1.5v-10",
+        "M10 12.5h4",
+    ),
+    "stack": ("M7 4.5h12v12", "M4.5 7h12v12.5h-12z"),
+    "dot": ("M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z",),
 }
 
 TONES = {
@@ -213,7 +224,7 @@ class _Engine(QIconEngine):
         return _Engine(self.name, self.color, self.active)
 
     def key(self):
-        return "patchtorepo-svg"
+        return "patch2repo-svg"
 
 
 def icon(name: str, tone: str = "dim", active: str | None = "text") -> QIcon:

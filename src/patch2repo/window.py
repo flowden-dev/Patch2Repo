@@ -1,0 +1,1193 @@
+"""The main window: a tab per patch, shared settings, batch apply and commit."""
+
+from __future__ import annotations
+
+import logging
+from collections import deque
+from pathlib import Path
+
+from PySide6.QtCore import QByteArray, QSignalBlocker, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
+from PySide6.QtWidgets import (
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QStackedWidget,
+    QTabBar,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import __version__, icons
+from .components import DropOverlay, EmptyState, app_pixmap
+from .engine import Engine
+from .git import Git
+from .integration import (
+    install_menu,
+    installed_kinds,
+    menu_state,
+    normalize_kinds,
+    prune_installations,
+    uninstall_menu,
+    update_menu,
+)
+from .review import TAB_COMMIT, TAB_COMPARE, TAB_LOG, TAB_NOTES, TAB_SOURCE, Job, ReviewTab
+from .review import same_root as _same_root
+from .sources import Expanded, expand, natural_key
+from .storage import Store
+from .theme import RESOURCES, C, code_family
+
+__all__ = [
+    "KEYS",
+    "MAX_TABS",
+    "MainWindow",
+    "TAB_COMMIT",
+    "TAB_COMPARE",
+    "TAB_LOG",
+    "TAB_NOTES",
+    "TAB_SOURCE",
+    "natural_key",
+]
+
+MAX_TABS = 30
+APP_NAME = "Patch2Repo"
+
+KEYS = {
+    "open": "Ctrl+O",
+    "open_folder": "Ctrl+Shift+O",
+    "save_copy": "Ctrl+Shift+S",
+    "settings": "Ctrl+,",
+    "scan": "F6",
+    "check": "F5",
+    "next_change": "F8",
+    "prev_change": "Shift+F8",
+    "next_file": "Alt+Down",
+    "prev_file": "Alt+Up",
+    "mark": "Ctrl+Space",
+    "find": "Ctrl+F",
+    "goto_file": "Ctrl+P",
+    "whitespace": "Alt+W",
+    "editor": "Ctrl+E",
+    "reveal": "Ctrl+Shift+E",
+    "copy_commit": "Ctrl+Shift+C",
+    "confirm": "Alt+R",
+    "edit_result": "F2",
+    "save_edit": "Ctrl+S",
+    "apply": "Ctrl+Return",
+    "apply_all": "Ctrl+Shift+Return",
+    "next_tab": "Ctrl+Tab",
+    "prev_tab": "Ctrl+Shift+Tab",
+    "close_tab": "Ctrl+W",
+    "help": "F1",
+}
+OPTIONS = (
+    ("commit_after_apply", "Commit after apply", False),
+    ("push_after_commit", "Push after commit", False),
+    ("close_after_apply", "Close when done", False),
+)
+
+
+class MainWindow(QMainWindow):
+    KEYS = KEYS
+
+    def __init__(self, store: Store, initial: str | list[str] | None = None):
+        super().__init__()
+        self.store = store
+        self.engine: Engine | None = None
+        self.git_version = ""
+        self._git_searched = False
+        self._job: Job | None = None
+        self._loader: Job | None = None
+        self._loads: deque[str] = deque()
+        self._batch: dict | None = None
+        self._closing_done = False
+        self._options = {key: store.get(key, default) is True for key, _, default in OPTIONS}
+        self.setWindowTitle(APP_NAME)
+        icon = QIcon(str(RESOURCES / "app.ico"))
+        icon.addFile(str(RESOURCES / "app.svg"))
+        self.setWindowIcon(icon)
+        self.resize(1440, 900)
+        self.setMinimumSize(980, 640)
+        self.setAcceptDrops(True)
+        self._build()
+        geometry = self.store.get("geometry")
+        if isinstance(geometry, str):
+            self.restoreGeometry(QByteArray.fromBase64(geometry.encode()))
+        self._update_empty_state()
+        self._update_chrome()
+        QTimer.singleShot(0, lambda: self._initialize(initial))
+
+    # construction
+
+    def _build(self):
+        self.options_menu = QMenu(self)
+        self._option_actions = {}
+        for key, label, _ in OPTIONS:
+            action = QAction(label, self)
+            action.setCheckable(True)
+            action.setChecked(self._options[key])
+            action.toggled.connect(lambda checked, key=key: self.set_option(key, checked))
+            self.options_menu.addAction(action)
+            self._option_actions[key] = action
+        self.options_menu.addSeparator()
+        more = self.options_menu.addAction(icons.icon("sliders"), "More in Settings…")
+        more.triggered.connect(lambda: self.settings("Commit"))
+        root = QWidget()
+        self.setCentralWidget(root)
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._build_header())
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(2)
+        self.progress.hide()
+        layout.addWidget(self.progress)
+        self.stack = QStackedWidget()
+        self.empty = EmptyState()
+        self.empty.open_requested.connect(self.open_dialog)
+        self.empty.folder_requested.connect(self.open_folder_dialog)
+        self.empty.add_requested.connect(self.add_repo)
+        self.stack.addWidget(self.empty)
+        layout.addWidget(self.stack, 1)
+        self.overlay = DropOverlay(root)
+        self._build_actions()
+
+    def _tool(self, icon_name, tip, slot, tone="dim", text="", object_name="ghost"):
+        button = QToolButton()
+        button.setIcon(icons.icon(icon_name, tone))
+        button.setIconSize(QSize(16, 16))
+        if text:
+            button.setText(f" {text}")
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        button.setToolTip(tip)
+        button.setAccessibleName(tip.split(" · ")[0])
+        button.setObjectName(object_name)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        if slot:
+            button.clicked.connect(slot)
+        return button
+
+    def _build_header(self):
+        header = QWidget()
+        header.setObjectName("header")
+        row = QHBoxLayout(header)
+        row.setContentsMargins(14, 0, 10, 0)
+        row.setSpacing(10)
+        logo = QLabel()
+        logo.setPixmap(app_pixmap(26, self.devicePixelRatioF()))
+        row.addWidget(logo)
+        mark = QLabel(f'patch<span style="color:{C.SIGNAL}">2</span>repo')
+        mark.setObjectName("wordmark")
+        row.addWidget(mark)
+        version = QLabel(__version__)
+        version.setObjectName("version")
+        row.addWidget(version, 0, Qt.AlignmentFlag.AlignVCenter)
+        divider = QFrame()
+        divider.setFrameShape(QFrame.Shape.VLine)
+        divider.setStyleSheet(f"color: {C.LINE_STRONG};")
+        divider.setFixedHeight(22)
+        row.addSpacing(4)
+        row.addWidget(divider)
+        row.addSpacing(2)
+        self.tab_bar = QTabBar()
+        self.tab_bar.setObjectName("patches")
+        self.tab_bar.setTabsClosable(True)
+        self.tab_bar.setMovable(True)
+        self.tab_bar.setExpanding(False)
+        self.tab_bar.setDocumentMode(True)
+        self.tab_bar.setUsesScrollButtons(True)
+        self.tab_bar.setElideMode(Qt.TextElideMode.ElideMiddle)
+        self.tab_bar.setIconSize(QSize(14, 14))
+        self.tab_bar.setDrawBase(False)
+        self.tab_bar.currentChanged.connect(self._current_changed)
+        self.tab_bar.tabCloseRequested.connect(lambda index: self.close_tab(self._tab_at(index)))
+        row.addWidget(self.tab_bar, 1, Qt.AlignmentFlag.AlignBottom)
+        self.no_tabs = QLabel("")
+        row.addWidget(self.no_tabs, 1)
+        self.apply_all_button = QPushButton(icons.icon("bolt", "signal"), " Apply all")
+        self.apply_all_button.setObjectName("batch")
+        self.apply_all_button.clicked.connect(self.apply_all)
+        self.commit_all_button = QPushButton(icons.icon("commit", "signal"), " Commit all")
+        self.commit_all_button.setObjectName("batch")
+        self.commit_all_button.clicked.connect(self.commit_all)
+        row.addWidget(self.apply_all_button)
+        row.addWidget(self.commit_all_button)
+        self.open_button = self._tool(
+            "folder-open",
+            f"Open patches or a ZIP bundle · {KEYS['open']}",
+            self.open_dialog,
+            "text",
+            "Open",
+            "",
+        )
+        row.addWidget(self.open_button)
+        self.settings_button = self._tool(
+            "sliders", f"Settings · {KEYS['settings']}", lambda: self.settings()
+        )
+        row.addWidget(self.settings_button)
+        self.menu_button = self._tool("menu", "More", None)
+        self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        row.addWidget(self.menu_button)
+        header.setFixedHeight(48)
+        return header
+
+    def _action(self, menu, label, shortcut, slot, icon_name=None):
+        action = QAction(label, self)
+        if shortcut:
+            action.setShortcut(QKeySequence(shortcut))
+            action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        if icon_name:
+            action.setIcon(icons.icon(icon_name))
+        action.triggered.connect(slot)
+        self.addAction(action)
+        if menu is not None:
+            menu.addAction(action)
+        return action
+
+    def _on_tab(self, name, *args):
+        def call():
+            tab = self.current_tab()
+            if tab is not None:
+                getattr(tab, name)(*args)
+
+        return call
+
+    def _build_actions(self):
+        menu = QMenu(self)
+        self._action(menu, "Open patches or ZIP…", KEYS["open"], self.open_dialog, "folder-open")
+        self._action(menu, "Open folder…", KEYS["open_folder"], self.open_folder_dialog, "folder")
+        self._action(
+            menu, "Save patch copy…", KEYS["save_copy"], self._on_tab("_save_copy"), "save"
+        )
+        self._action(menu, "Close patch", KEYS["close_tab"], self.close_current, "x")
+        menu.addSeparator()
+        self._action(menu, "Scan saved repositories", KEYS["scan"], self._on_tab("detect"), "scan")
+        self._action(menu, "Check again", KEYS["check"], self._on_tab("check"), "shield-check")
+        self._action(menu, "Add repository…", None, self.add_repo, "folder-plus")
+        menu.addSeparator()
+        self._action(
+            menu,
+            "Next change",
+            KEYS["next_change"],
+            self._on_tab("_step_change", 1),
+            "chevron-down",
+        )
+        self._action(
+            menu,
+            "Previous change",
+            KEYS["prev_change"],
+            self._on_tab("_step_change", -1),
+            "chevron-up",
+        )
+        self._action(
+            menu, "Next file", KEYS["next_file"], self._on_tab("_step_file", 1), "chevrons-down"
+        )
+        self._action(
+            menu, "Previous file", KEYS["prev_file"], self._on_tab("_step_file", -1), "chevrons-up"
+        )
+        self._action(
+            menu, "Mark file reviewed", KEYS["mark"], self._on_tab("_toggle_mark"), "check-circle"
+        )
+        self._action(menu, "Find in code", KEYS["find"], self._on_tab("focus_find"), "search")
+        self._action(menu, "Go to file", KEYS["goto_file"], self._on_tab("focus_filter"), "filter")
+        self._action(
+            menu,
+            "Show spaces and tabs",
+            KEYS["whitespace"],
+            lambda: self.set_whitespace(not self.store.get("show_whitespace", False)),
+            "pilcrow",
+        )
+        self._action(
+            menu, "Edit the result", KEYS["edit_result"], self._on_tab("edit_result"), "edit"
+        )
+        self._action(None, "Save edit into the patch", KEYS["save_edit"], self._on_tab("save_edit"))
+        self._action(
+            menu, "Open in editor", KEYS["editor"], self._on_tab("_open_in_editor"), "code"
+        )
+        self._action(
+            menu, "Show in Explorer", KEYS["reveal"], self._on_tab("_reveal_file"), "folder-search"
+        )
+        menu.addSeparator()
+        self._action(
+            menu, "Copy commit message", KEYS["copy_commit"], self._on_tab("_copy_commit"), "commit"
+        )
+        self._action(menu, "Next step: apply, commit or push", KEYS["apply"], self.primary, "bolt")
+        self._action(menu, "Apply all reviewed patches", None, self.apply_all, "layers")
+        self._action(menu, "Commit all applied patches", None, self.commit_all, "commit")
+        self._action(menu, "Open recovery copies", None, self.open_backups, "lifebuoy")
+        menu.addSeparator()
+        self._action(menu, "Settings…", KEYS["settings"], lambda: self.settings(), "sliders")
+        self._action(menu, "Keyboard shortcuts", KEYS["help"], self.help, "keyboard")
+        self._action(menu, "About", None, self.about, "info")
+        menu.addSeparator()
+        self._action(menu, "Exit", None, self.close, "power")
+        for i in range(5):
+            self._action(None, f"Tab {i + 1}", f"Ctrl+{i + 1}", self._on_tab("set_page", i))
+        self._action(None, "Confirm review", KEYS["confirm"], self._on_tab("toggle_ack"))
+        self._action(None, "Apply (keypad)", "Ctrl+Enter", self.primary)
+        self._action(None, "All patches", KEYS["apply_all"], self.next_batch_step)
+        self._action(None, "All patches (keypad)", "Ctrl+Shift+Enter", self.next_batch_step)
+        self._action(None, "Next patch", KEYS["next_tab"], lambda: self._step_tab(1))
+        self._action(None, "Previous patch", KEYS["prev_tab"], lambda: self._step_tab(-1))
+        self._action(None, "Next patch", "Ctrl+PgDown", lambda: self._step_tab(1))
+        self._action(None, "Previous patch", "Ctrl+PgUp", lambda: self._step_tab(-1))
+        self.menu_button.setMenu(menu)
+
+    # tabs
+
+    def bring_to_front(self):
+        """Show the window for a new request without undoing a maximized state."""
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        if not self.isVisible():
+            self.showMaximized()
+        self.raise_()
+        self.activateWindow()
+
+    def tabs(self) -> list[ReviewTab]:
+        found = (self.tab_bar.tabData(i) for i in range(self.tab_bar.count()))
+        return [tab for tab in found if tab is not None]
+
+    def tab_count(self) -> int:
+        return self.tab_bar.count()
+
+    def _tab_at(self, index: int) -> ReviewTab | None:
+        return self.tab_bar.tabData(index) if 0 <= index < self.tab_bar.count() else None
+
+    def _index_of(self, tab) -> int:
+        return next((i for i in range(self.tab_bar.count()) if self.tab_bar.tabData(i) is tab), -1)
+
+    def current_tab(self) -> ReviewTab | None:
+        return self._tab_at(self.tab_bar.currentIndex())
+
+    def select_tab(self, tab):
+        index = self._index_of(tab)
+        if index >= 0:
+            self.tab_bar.setCurrentIndex(index)
+
+    def _step_tab(self, direction: int):
+        count = self.tab_bar.count()
+        if count > 1:
+            self.tab_bar.setCurrentIndex((self.tab_bar.currentIndex() + direction) % count)
+
+    def _current_changed(self, index: int):
+        tab = self._tab_at(index)
+        self.stack.setCurrentWidget(tab if tab is not None else self.empty)
+        self._update_chrome()
+
+    def _add_tab(self, source) -> ReviewTab:
+        tab = ReviewTab(self, source)
+        self.stack.addWidget(tab)
+        with QSignalBlocker(self.tab_bar):
+            index = self.tab_bar.addTab(source.name)
+            self.tab_bar.setTabData(index, tab)
+        if self.tab_bar.currentIndex() == index:
+            self._current_changed(index)
+        tab.changed.connect(lambda tab=tab: self._tab_changed(tab))
+        tab.chain_finished.connect(lambda success, tab=tab: self._chain_finished(tab, success))
+        tab.repository_written.connect(lambda root, tab=tab: self._repository_written(tab, root))
+        self._tab_changed(tab)
+        return tab
+
+    def _tab_changed(self, tab):
+        index = self._index_of(tab)
+        if index < 0:
+            return
+        name, tone, words = tab.state()
+        self.tab_bar.setTabIcon(index, icons.icon(name, tone, None))
+        self.tab_bar.setTabText(index, tab.title())
+        target = tab.target()
+        self.tab_bar.setTabToolTip(
+            index,
+            f"{tab.title()}: {words}\n{tab.source.location}"
+            + (f"\nRepository: {target}" if target else ""),
+        )
+        if tab is self.current_tab():
+            self._update_chrome()
+        else:
+            self._update_batch_buttons()
+
+    def _update_chrome(self):
+        tab = self.current_tab()
+        self.setWindowTitle(f"{tab.title()} - {APP_NAME}" if tab else APP_NAME)
+        has_tabs = self.tab_bar.count() > 0
+        self.tab_bar.setVisible(has_tabs)
+        self.no_tabs.setVisible(not has_tabs)
+        self.progress.setVisible(self._job is not None or self._loader is not None)
+        for control in (self.open_button, self.empty.open_button, self.empty.folder_button):
+            control.setEnabled(self._job is None)
+        self.settings_button.setEnabled(self._job is None)
+        self.empty.add_button.setEnabled(self._job is None and self.engine is not None)
+        self._update_batch_buttons()
+
+    def _update_batch_buttons(self):
+        tabs = self.tabs()
+        several = len(tabs) > 1
+        ready = sum(t.ready_to_apply() for t in tabs)
+        commits = sum(t.can_commit() for t in tabs)
+        running = self._batch is not None
+        self.apply_all_button.setVisible(several)
+        self.commit_all_button.setVisible(several)
+        self.apply_all_button.setText(f" Apply all  {ready}" if ready else " Apply all")
+        self.commit_all_button.setText(f" Commit all  {commits}" if commits else " Commit all")
+        self.apply_all_button.setEnabled(bool(ready) and not running)
+        self.commit_all_button.setEnabled(bool(commits) and not running)
+        ready_names = [t.title() for t in tabs if t.ready_to_apply()]
+        self.apply_all_button.setToolTip(
+            f"Apply every reviewed patch in tab order · {KEYS['apply_all']}"
+            + ("\n" + "\n".join(ready_names[:10]) if ready_names else "")
+        )
+        self.commit_all_button.setToolTip(
+            f"Commit every applied patch with its message · {KEYS['apply_all']}"
+        )
+
+    def close_current(self):
+        tab = self.current_tab()
+        if tab is not None:
+            self.close_tab(tab)
+
+    def close_tab(self, tab, done: bool = False) -> bool:
+        if tab is None:
+            return False
+        if tab._job is not None:
+            tab._status("Wait for the current operation to finish before closing.", "warn")
+            return False
+        if not done and not tab.can_close():
+            return False
+        tab.cancel_pending()
+        if self._batch and tab in self._batch["queue"]:
+            self._batch["queue"].remove(tab)
+        tab.wait()
+        index = self._index_of(tab)
+        if index >= 0:
+            self.tab_bar.removeTab(index)
+        self.stack.removeWidget(tab)
+        tab.deleteLater()
+        self._update_chrome()
+        if done and not self.tab_bar.count() and not self._loads and self._loader is None:
+            self._closing_done = True
+            QTimer.singleShot(0, self.close)
+        return True
+
+    # shared state for tabs
+
+    def option(self, key: str) -> bool:
+        return self._options.get(key, False)
+
+    def set_option(self, key: str, value: bool):
+        if self._options.get(key) == value:
+            return
+        if not self.save(lambda: self.store.set(key, value)):
+            action = self._option_actions[key]
+            action.blockSignals(True)
+            action.setChecked(not value)
+            action.blockSignals(False)
+            return
+        self._options[key] = value
+        self._option_actions[key].blockSignals(True)
+        self._option_actions[key].setChecked(value)
+        self._option_actions[key].blockSignals(False)
+        for tab in self.tabs():
+            tab._controls()
+        self._update_batch_buttons()
+
+    def apply_view_settings(self, tab):
+        tab.set_code_font(self.store.get("font_size", 11), code_family(self.store.get("code_font")))
+        tab.show_whitespace(self.store.get("show_whitespace", False) is True)
+
+    def set_whitespace(self, visible: bool):
+        visible = bool(visible)
+        for tab in self.tabs():
+            tab.show_whitespace(visible)
+        self.save(lambda: self.store.set("show_whitespace", visible))
+
+    def saved_repos(self) -> list[str]:
+        try:
+            return self.store.repos()
+        except Exception as exc:
+            self._status(f"Saved repositories could not be read: {exc}", "error")
+            return []
+
+    def save(self, action) -> bool:
+        try:
+            action()
+            return True
+        except Exception as exc:
+            tab = self.current_tab()
+            if tab is not None:
+                tab.diagnostics.appendPlainText(f"Preferences could not be saved: {exc}")
+            self._status(f"Preferences could not be saved: {exc}", "error")
+            QMessageBox.warning(self, "Preferences could not be saved", str(exc))
+            return False
+
+    def git_missing(self) -> bool:
+        return self.engine is None and self._git_searched
+
+    def window_busy(self) -> bool:
+        return self._job is not None
+
+    def repos_changed(self, source=None):
+        for tab in self.tabs():
+            if tab is not source:
+                tab.refresh_repos()
+        self._update_empty_state()
+
+    def _status(self, text, tone="info"):
+        tab = self.current_tab()
+        if tab is not None:
+            tab._status(text, tone)
+        else:
+            self.empty.show_status(text, tone)
+
+    def idle(self) -> bool:
+        return (
+            self._job is None
+            and self._loader is None
+            and self._batch is None
+            and not self._loads
+            and all(tab.idle() for tab in self.tabs())
+        )
+
+    # coordination between tabs
+
+    def may_start(self, tab, kind: str, root: str) -> bool:
+        """Writes run alone per repository; scans wait for writes to finish."""
+        if self._job is not None:
+            return False
+        if kind == "local":
+            return True
+        for other in self.tabs():
+            if other is tab:
+                continue
+            scope = other.job_scope()
+            if scope is None or scope[0] == "local":
+                continue
+            other_kind, other_root = scope
+            if kind == "write":
+                if other_kind in ("write", "scan") or _same_root(other_root, root):
+                    return False
+            elif kind == "scan":
+                if other_kind == "write":
+                    return False
+            elif other_kind == "write" and (not root or _same_root(other_root, root)):
+                return False
+        return True
+
+    def job_finished(self, tab=None):
+        for other in self.tabs():
+            if other._pending is not None:
+                other.resume()
+        self._update_chrome()
+        if self._batch is not None and self._batch.get("active") is None:
+            QTimer.singleShot(0, self._batch_next)
+
+    def _repository_written(self, writer, root: str):
+        for tab in self.tabs():
+            if tab is writer or tab._applied:
+                continue
+            if tab.review is not None and _same_root(tab.review.repo.root, root):
+                tab.revalidate()
+            elif tab.review is None and tab._needs_target:
+                tab.revalidate()
+
+    def earlier_open_patch(self, tab) -> str:
+        for other in self.tabs():
+            if other is tab:
+                return ""
+            if not other._applied:
+                return other.title()
+        return ""
+
+    def continue_review(self, tab) -> bool:
+        """F8 past the last change of a fully reviewed patch moves to the next patch."""
+        if not tab.all_reviewed():
+            return False
+        tabs = self.tabs()
+        if tab not in tabs or len(tabs) < 2:
+            return False
+        start = tabs.index(tab)
+        for offset in range(1, len(tabs)):
+            other = tabs[(start + offset) % len(tabs)]
+            if other.review and not other._applied and not other.all_reviewed():
+                self.select_tab(other)
+                other.start_review()
+                other._status(f"Continued from {tab.title()}. F8 walks through this patch.", "info")
+                return True
+        return False
+
+    # batch apply and commit
+
+    def primary(self):
+        tab = self.current_tab()
+        if tab is not None:
+            tab.primary()
+
+    def next_batch_step(self):
+        tabs = self.tabs()
+        if any(t.ready_to_apply() for t in tabs):
+            self.apply_all()
+        elif any(t.can_commit() for t in tabs):
+            self.commit_all()
+        else:
+            self._status(
+                "Nothing to do for all patches yet. Review a patch and tick I have reviewed the changes.",
+                "warn",
+            )
+
+    def apply_all(self):
+        self._start_batch("apply", [t for t in self.tabs() if t.ready_to_apply()])
+
+    def commit_all(self):
+        self._start_batch("commit", [t for t in self.tabs() if t.can_commit()])
+
+    def _start_batch(self, kind: str, tabs: list):
+        if self._batch is not None or self._job is not None:
+            return
+        if not tabs:
+            self._status(
+                "Nothing to apply. Review a patch and tick I have reviewed the changes first."
+                if kind == "apply"
+                else "Nothing to commit. Apply a patch first.",
+                "warn",
+            )
+            return
+        self._batch = {
+            "kind": kind,
+            "queue": deque(tabs),
+            "active": None,
+            "done": [],
+            "skipped": [],
+            "total": len(tabs),
+        }
+        self._update_batch_buttons()
+        self._batch_next()
+
+    def _batch_next(self):
+        batch = self._batch
+        if batch is None or batch["active"] is not None:
+            return
+        while batch["queue"]:
+            tab = batch["queue"][0]
+            if tab not in self.tabs():
+                batch["queue"].popleft()
+                continue
+            if tab.busy():
+                return
+            batch["queue"].popleft()
+            self.select_tab(tab)
+            if batch["kind"] == "apply" and not tab.ready_to_apply():
+                batch["skipped"].append(tab.title())
+                continue
+            if batch["kind"] == "commit" and not tab.can_commit():
+                batch["skipped"].append(tab.title())
+                continue
+            batch["active"] = tab
+            started = tab.apply() if batch["kind"] == "apply" else tab.commit()
+            if self._batch is not batch or batch["active"] is not tab:
+                return
+            if not started:
+                batch["active"] = None
+                batch["skipped"].append(tab.title())
+                continue
+            return
+        self._finish_batch()
+
+    def _finish_batch(self, stopped=None, reason: str = ""):
+        batch, self._batch = self._batch, None
+        if batch is None:
+            return
+        verb = "Applied" if batch["kind"] == "apply" else "Committed"
+        done = len(batch["done"])
+        noun = "patch" if done == 1 else "patches"
+        message = f"{verb} {done} {noun}."
+        tone = "ok"
+        if stopped is not None:
+            left = len(batch["queue"])
+            message = f"{verb} {done} of {batch['total']}. Stopped at {stopped.title()}: {reason}"
+            if left:
+                message += f" {left} more not started."
+            tone = "warn"
+        if batch["skipped"]:
+            message += " Skipped, review again: " + ", ".join(batch["skipped"][:5])
+            tone = "warn"
+        tab = stopped or self.current_tab()
+        if tab is not None and tab in self.tabs():
+            self.select_tab(tab)
+            if stopped is None:
+                tab._status(tab._with_todo(message), tone)
+            else:
+                tab.diagnostics.appendPlainText(message)
+        self._update_batch_buttons()
+        self._close_finished(batch["done"])
+
+    def _chain_finished(self, tab, success: bool):
+        batch = self._batch
+        if batch is not None and batch["active"] is tab:
+            batch["active"] = None
+            if success:
+                batch["done"].append(tab)
+                QTimer.singleShot(0, self._batch_next)
+            else:
+                reason = tab.status.label.text().split("\n")[0]
+                self._finish_batch(tab, reason)
+            return
+        if success and batch is None:
+            self._close_finished([tab])
+
+    def _close_finished(self, tabs):
+        if not self.option("close_after_apply"):
+            return
+        for tab in tabs:
+            if (
+                tab in self.tabs()
+                and tab.finished()
+                and not tab.busy()
+                and tab.status.tone in ("ok", "info")
+            ):
+                self.close_tab(tab, done=True)
+
+    # opening
+
+    def _initialize(self, initial=None):
+        paths = [initial] if isinstance(initial, str) else list(initial or [])
+        for path in paths:
+            self.open_path(path)
+
+        def start():
+            git = Git(self.store.get("git", ""))
+            version = git.run(None, "--version").stdout.decode("utf-8", "replace").strip()
+            return Engine(git, self.store.folder), version
+
+        def ready(result):
+            self.engine, self.git_version = result
+            self._git_searched = True
+            message = "Ready. Open patches, drop them here, or right-click one in Explorer."
+            tone = "info"
+            if self.store.recovered:
+                message = (
+                    f"The settings file was damaged and has been set aside as {self.store.recovered.name}. "
+                    "Saved repositories need to be added again."
+                )
+                tone = "warn"
+            elif self.store.migration_error:
+                message, tone = self.store.migration_error, "warn"
+            elif self.store.migrated:
+                message = (
+                    "Patch to Repo is now Patch2Repo. Your settings, repositories and recovery "
+                    "copies moved to the new data folder."
+                )
+            if not self.tabs():
+                self.empty.show_status(message, tone)
+            self._update_empty_state()
+            for tab in self.tabs():
+                tab.engine_ready()
+
+        def failed(error):
+            self._git_searched = True
+            self.empty.show_status(str(error).splitlines()[0], "error")
+            self._update_empty_state()
+            for tab in self.tabs():
+                tab._status(
+                    "Patch loaded. Git was not found. Set its location in Settings.", "warn"
+                )
+                tab.tabs.setCurrentIndex(TAB_SOURCE)
+
+        self._run("Looking for Git…", start, ready, failed)
+
+    def _run(self, message, work, success, failure=None):
+        if self._job is not None:
+            return
+        job = Job(work, self)
+        self._job = job
+        if not self.tabs():
+            self.empty.show_status(message, "busy")
+
+        def finished():
+            self._job = None
+            if job.error is not None:
+                logging.getLogger("patch2repo").error(
+                    "Window operation: %s\n%s", job.error, job.trace
+                )
+                if failure:
+                    failure(job.error)
+                else:
+                    self._status(str(job.error).splitlines()[0], "error")
+            else:
+                success(job.value)
+            job.deleteLater()
+            for tab in self.tabs():
+                tab._controls()
+            self.job_finished(None)
+
+        job.finished.connect(finished)
+        self._update_chrome()
+        for tab in self.tabs():
+            tab._controls()
+        job.start()
+
+    def _update_empty_state(self):
+        repos = len(self.saved_repos())
+        git = self.git_version or ("Git not found" if self.git_missing() else "")
+        noun = "repository" if repos == 1 else "repositories"
+        self.empty.facts.setText(f"{git}    {repos} saved {noun}".strip())
+
+    def open_dialog(self):
+        if self._job is not None:
+            return
+        tab = self.current_tab()
+        start = str(tab.source.folder) if tab and tab.source.folder else ""
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Open patches",
+            start,
+            "Patches and ZIP bundles (*.patch *.diff *.mpatch *.zip);;All files (*)",
+        )
+        self.open_paths(paths)
+
+    def open_folder_dialog(self):
+        if self._job is not None:
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Open a folder with patches")
+        if folder:
+            self.open_path(folder)
+
+    def can_accept(self) -> bool:
+        return self.tab_count() + len(self._loads) < MAX_TABS
+
+    def enqueue(self, path):
+        self.open_path(path)
+
+    def open_paths(self, paths):
+        for path in paths or ():
+            self.open_path(path)
+
+    def open_path(self, path):
+        if not path:
+            return
+        self._loads.append(str(path))
+        self._load_next()
+
+    def _load_next(self):
+        if self._loader is not None or not self._loads:
+            self._update_chrome()
+            return
+        path = Path(self._loads.popleft())
+        job = Job(lambda: expand(path), self)
+        self._loader = job
+
+        def finished():
+            self._loader = None
+            if job.error is not None:
+                message = str(job.error).splitlines()[0]
+                logging.getLogger("patch2repo").warning("Open %s: %s", path, job.error)
+                self._status(message, "error")
+            else:
+                self._opened(job.value, path)
+            job.deleteLater()
+            self._load_next()
+
+        job.finished.connect(finished)
+        self._update_chrome()
+        job.start()
+
+    def _opened(self, expanded: Expanded, path: Path):
+        first = None
+        skipped = 0
+        for source in expanded.sources:
+            existing = next(
+                (t for t in self.tabs() if t.source.key == source.key and not t.finished()), None
+            )
+            if existing is not None:
+                first = first or existing
+                continue
+            if self.tab_count() >= MAX_TABS:
+                skipped += 1
+                continue
+            tab = self._add_tab(source)
+            first = first or tab
+        if first is not None:
+            self.select_tab(first)
+            for warning in expanded.warnings:
+                first.diagnostics.appendPlainText(warning)
+            note = ""
+            if expanded.warnings:
+                note = expanded.warnings[0]
+            if skipped:
+                note = f"{skipped} patches were not opened. At most {MAX_TABS} can be open at once."
+            if note:
+                first._status(note, "warn")
+            elif len(expanded.sources) > 1 and first.status.tone not in ("warn", "error"):
+                first.diagnostics.appendPlainText(
+                    f"Opened {len(expanded.sources)} patches from {path.name}."
+                )
+        self._update_chrome()
+
+    def add_repo(self):
+        tab = self.current_tab()
+        if tab is not None:
+            tab.add_repo()
+            return
+        if self._job is not None:
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Add repository")
+        if not folder:
+            return
+        if not self.engine:
+            self._status("Git was not found. Set its location in Settings first.", "warn")
+            return
+        engine = self.engine
+
+        def done(repo):
+            if self.save(lambda: self.store.remember(repo.root)):
+                self._status(f"Saved {repo.root}", "ok")
+                self.repos_changed()
+
+        self._run("Checking repository…", lambda: engine.repo_state(Path(folder)), done)
+
+    def open_backups(self):
+        folder = self.store.folder / "backups"
+        if folder.is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        else:
+            QMessageBox.information(
+                self,
+                "Recovery copies",
+                "A recovery ZIP is saved here before each apply. Nothing has been applied yet.",
+            )
+
+    def open_data_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.store.folder)))
+
+    # settings and dialogs
+
+    def integration_state(self) -> tuple[str, str]:
+        return menu_state()
+
+    def menu_kinds(self) -> tuple[str, ...]:
+        installed = installed_kinds()
+        if installed:
+            return installed
+        return normalize_kinds(self.store.get("menu_kinds", ["files", "archives", "folders"]))
+
+    def settings(self, page: str = ""):
+        if self._job is not None or any(tab.busy() for tab in self.tabs()):
+            self._status("Wait for running checks to finish, then open Settings.", "warn")
+            return
+        from .dialogs import SettingsDialog
+
+        dialog = SettingsDialog(self, page)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        values = dialog.values()
+        dialog.deleteLater()
+        if not accepted:
+            return
+        menu_before = installed_kinds() if menu_state()[0] in ("installed", "broken") else ()
+
+        def save_settings():
+            from .desktop import resolve_editor as check_editor
+
+            if values["editor"] == "custom":
+                check_editor("custom", values["editor_command"])
+            git = Git(values["git"])
+            version = git.run(None, "--version").stdout.decode("utf-8", "replace").strip()
+            stored = {**values, "git": git.executable}
+            self.store.set_many(stored)
+            warnings = []
+            kinds = normalize_kinds(values["menu_kinds"])
+            if menu_before and kinds != tuple(menu_before):
+                try:
+                    update_menu(self.store.folder, kinds)
+                except OSError as exc:
+                    warnings.append(f"The Explorer menu could not be changed: {exc}")
+            return git, version, warnings
+
+        def done(result):
+            git, self.git_version, warnings = result
+            self.engine = Engine(git, self.store.folder)
+            self._git_searched = True
+            for key, _, default in OPTIONS:
+                self._options[key] = values.get(key, default) is True
+                action = self._option_actions[key]
+                action.blockSignals(True)
+                action.setChecked(self._options[key])
+                action.blockSignals(False)
+            for tab in self.tabs():
+                self.apply_view_settings(tab)
+                tab.invalidate_for_settings()
+                tab._controls()
+            if warnings:
+                self._status(" ".join(warnings), "warn")
+            elif not self.tabs():
+                self._status("Settings saved.", "ok")
+            self._update_empty_state()
+
+        self._run("Validating and saving settings…", save_settings, done)
+
+    def _forget_repos(self, paths) -> bool:
+        def forget():
+            for path in paths:
+                self.store.forget(path)
+
+        if not self.save(forget):
+            return False
+        for tab in self.tabs():
+            tab.forget_repos(paths)
+        noun = "repository" if len(paths) == 1 else "repositories"
+        self._status(
+            f"Removed {len(paths)} {noun} from the saved list. Their folders are untouched."
+        )
+        self._update_empty_state()
+        return True
+
+    def _integration(self, install, dialog, kinds=None):
+        dialog.reject()
+        chosen = normalize_kinds(kinds if kinds is not None else self.menu_kinds())
+
+        def done(warnings):
+            if install:
+                message = "Explorer menu installed. Right-click a patch, a ZIP or a folder and choose Review with Patch2Repo."
+                if warnings:
+                    message += " " + " ".join(warnings)
+                self._status(message, "warn" if warnings else "ok")
+            else:
+                self._status(
+                    "Explorer menu removed. Saved repositories and recovery copies are kept.", "ok"
+                )
+
+        def work():
+            if install:
+                self.store.set("menu_kinds", list(chosen))
+                result = install_menu(self.store.folder, chosen)
+                prune_installations(self.store.folder, {result.target})
+                return result.warnings
+            uninstall_menu()
+            return ()
+
+        self._run("Updating Explorer integration…", work, done)
+
+    def shortcut_groups(self):
+        return [
+            (
+                "Review",
+                [
+                    (
+                        f"{KEYS['next_change']} / {KEYS['prev_change']}",
+                        "Next or previous change, across files and patches",
+                    ),
+                    (f"{KEYS['next_file']} / {KEYS['prev_file']}", "Next or previous file"),
+                    (KEYS["mark"], "Mark the file reviewed"),
+                    (KEYS["find"], "Find in code"),
+                    (KEYS["goto_file"], "Filter and go to a file"),
+                    (KEYS["whitespace"], "Show spaces and tabs"),
+                    (
+                        f"{KEYS['edit_result']} / {KEYS['save_edit']}",
+                        "Edit a file's result, save it into the patch",
+                    ),
+                    ("Ctrl+1 / Ctrl+5", "Compare, Patch, Notes, Commit, Log"),
+                ],
+            ),
+            (
+                "Apply and commit",
+                [
+                    (KEYS["confirm"], "Confirm the review"),
+                    ("Ctrl+Enter", "Next step: apply, commit, push"),
+                    ("Ctrl+Shift+Enter", "Apply or commit all patches"),
+                    (KEYS["copy_commit"], "Copy the commit message"),
+                ],
+            ),
+            (
+                "Patches",
+                [
+                    (KEYS["open"], "Open patches or a ZIP"),
+                    (KEYS["open_folder"], "Open a folder of patches"),
+                    (f"{KEYS['next_tab']} / {KEYS['prev_tab']}", "Next or previous patch"),
+                    (KEYS["close_tab"], "Close the patch"),
+                    (KEYS["save_copy"], "Save a copy of the patch"),
+                ],
+            ),
+            (
+                "Repositories and files",
+                [
+                    (KEYS["scan"], "Scan saved repositories"),
+                    (KEYS["check"], "Check again"),
+                    (KEYS["editor"], "Open the file in your editor"),
+                    (KEYS["reveal"], "Show the file in Explorer"),
+                    (KEYS["settings"], "Settings"),
+                    (KEYS["help"], "This list"),
+                ],
+            ),
+        ]
+
+    def help(self):
+        from .dialogs import ShortcutsDialog
+
+        dialog = ShortcutsDialog(self, self.shortcut_groups())
+        dialog.exec()
+        dialog.deleteLater()
+
+    def about(self):
+        from .dialogs import AboutDialog
+
+        dialog = AboutDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    # window events
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.overlay.setGeometry(self.centralWidget().rect())
+
+    def _dropped(self, event) -> list[str]:
+        urls = event.mimeData().urls()
+        return [u.toLocalFile() for u in urls if u.isLocalFile()]
+
+    def dragEnterEvent(self, event):
+        if self._dropped(event):
+            event.acceptProposedAction()
+            self.overlay.setGeometry(self.centralWidget().rect())
+            self.overlay.raise_()
+            self.overlay.show()
+
+    def dragLeaveEvent(self, event):
+        self.overlay.hide()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        self.overlay.hide()
+        paths = self._dropped(event)
+        if paths:
+            self.open_paths(paths)
+            event.acceptProposedAction()
+
+    def closeEvent(self, event):
+        if self._job is not None or any(tab._job is not None for tab in self.tabs()):
+            self._status("Wait for the current operation to finish before closing.", "warn")
+            event.ignore()
+            return
+        if not self._closing_done:
+            for tab in self.tabs():
+                if not tab.can_close():
+                    self.select_tab(tab)
+                    event.ignore()
+                    return
+        for tab in self.tabs():
+            tab.cancel_pending()
+            tab.wait()
+        if self._loader is not None:
+            self._loads.clear()
+            self._loader.wait()
+        self.save(
+            lambda: self.store.set("geometry", bytes(self.saveGeometry().toBase64()).decode())
+        )
+        event.accept()

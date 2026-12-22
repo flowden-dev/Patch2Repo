@@ -7,9 +7,9 @@ import pytest
 from PySide6.QtCore import Qt
 from test_ui import make_window, ready
 
-from patchtorepo.components import ROLE_STATUS
-from patchtorepo.engine import snapshot
-from patchtorepo.patch import PatchError
+from patch2repo.components import ROLE_STATUS
+from patch2repo.engine import snapshot
+from patch2repo.patch import PatchError
 
 
 def changed_stat(info, **values):
@@ -81,24 +81,24 @@ def test_previously_modified_file_can_be_read(tmp_path):
 
 def test_preview_failure_shows_selected_repo_only(qtbot, tmp_path, repo, patch, monkeypatch):
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    window.diagnostics.appendPlainText("unrelated-repo: No such file or directory")
+    tab = ready(qtbot, window)
+    tab.diagnostics.appendPlainText("unrelated-repo: No such file or directory")
     original_review = window.engine.review
 
     def fail(*args):
         raise PatchError("File changed while being read: hello.cpp. Run Check again.")
 
     monkeypatch.setattr(window.engine, "review", fail)
-    window.check()
-    qtbot.waitUntil(lambda: window._job is None)
-    assert "unrelated-repo" not in window.diagnostics.toPlainText()
-    assert str(repo) in window.diagnostics.toPlainText()
-    assert "File changed" in window.diagnostics.toPlainText()
-    assert window.repos.currentData(ROLE_STATUS) == "failed"
-    assert window.file_dir.text() == "Preview could not be built"
-    assert not window.apply_button.isEnabled()
+    tab.check()
+    qtbot.waitUntil(lambda: tab._job is None)
+    assert "unrelated-repo" not in tab.diagnostics.toPlainText()
+    assert str(repo) in tab.diagnostics.toPlainText()
+    assert "File changed" in tab.diagnostics.toPlainText()
+    assert tab.repos.currentData(ROLE_STATUS) == "failed"
+    assert tab.file_dir.text() == "Preview could not be built"
+    assert not tab.apply_button.isEnabled()
     monkeypatch.setattr(window.engine, "review", original_review)
-    window.check()
+    tab.check()
     ready(qtbot, window)
-    assert window.repos.currentData(ROLE_STATUS) == "ready"
-    assert window.repos.currentData(Qt.ItemDataRole.ToolTipRole) == "Check passed"
+    assert tab.repos.currentData(ROLE_STATUS) == "ready"
+    assert tab.repos.currentData(Qt.ItemDataRole.ToolTipRole) == "Check passed"

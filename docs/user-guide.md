@@ -1,11 +1,21 @@
 # User guide
 
-## Open a patch
+## Open patches
 
-- Right-click a `.patch`, `.diff` or `.mpatch` file in Explorer and choose **Review and apply patch**.
-- Drop a file onto the window, or press <kbd>Ctrl</kbd>+<kbd>O</kbd>.
+- Right-click a `.patch`, `.diff` or `.mpatch` file, a ZIP archive or a folder in Explorer and choose **Review with Patch2Repo**. Right-clicking the empty space inside a folder works too.
+- Drop files, ZIP archives or folders onto the window, or press <kbd>Ctrl</kbd>+<kbd>O</kbd> for patches and archives and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> for a folder.
 
-Opening a patch never applies it. Patches that arrive while you are reviewing wait in a queue, sorted by name so numbered patches (`01-…`, `02-…`) come in order. The amber **Next** button in the header shows how many are waiting; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> opens the next one. You can select several patches in Explorer and open them together. Once the current patch is applied, the next patch you open replaces it directly.
+Opening a patch never applies it. Every patch gets its own tab, like in a browser. <kbd>Ctrl</kbd>+<kbd>Tab</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> switch between them, <kbd>Ctrl</kbd>+<kbd>W</kbd> closes one. Opening a patch that is already open switches to its tab. Up to 30 patches can be open at once. You can select several items in Explorer and open them together; they all land in the same window.
+
+### ZIP bundles
+
+Patch2Repo reads a ZIP archive directly, without extracting it. It takes the patches in the top-most folder that contains any, so a bundle that wraps everything in one folder works as well. The `changed-files` and `database-upgrades` folders of a delivery bundle are skipped. When the bundle has a `__README.html` report, its patches open in the order the report lists them, and each tab gets the summary, to-do list and commit message for its patch. Otherwise the order is by name, with numbers sorted naturally (`2-…` before `10-…`).
+
+Damaged members, encrypted members and files over 32 MiB are skipped with a note in the Log tab. The rest of the bundle still opens.
+
+### Folders
+
+For a folder, Patch2Repo looks for patches in the folder itself and up to two levels below, and uses the shallowest level that has any. Hidden folders, `.git`, `changed-files`, `node_modules`, `build`, `dist` and links are skipped, and the search stops after 5,000 entries.
 
 ## Pick the repository
 
@@ -20,15 +30,17 @@ Add each repository once with **Add**. Subfolders resolve to the repository root
 
 A single fit is selected and checked automatically. When several repositories fit, the selector gets an amber border and you pick one. Hover a square for details, or click it to select that repository. **Scan** (<kbd>F6</kbd>) repeats the search and **Check** (<kbd>F5</kbd>) rebuilds the preview for the selected repository.
 
+If no repository fits and an earlier tab is not applied yet, the status says so. Numbered parts often build on each other: after each apply, patches that did not fit are scanned again, so `02-…` becomes ready once `01-…` is applied.
+
 ## Review
 
 The left pane is your current file, including uncommitted edits. The right pane is the result of applying the patch in a temporary folder that uses your repository's Git settings, so line endings and encodings match what Apply will write. Removed lines are red, added lines are green, and the exact characters that changed are brighter. Hatched rows are alignment gaps and have no line number.
 
 Each pane's scrollbar doubles as a map of the whole file: red marks on the left lane, green on the right, ticks at every tenth of the file. Click a mark to jump there, or drag the thumb by its left edge.
 
-<kbd>F8</kbd> moves to the next change and continues into the next file when the current one is done. <kbd>Shift</kbd>+<kbd>F8</kbd> goes back. The change you are on is highlighted in the line-number gutter.
+<kbd>F8</kbd> moves to the next change and continues into the next file when the current one is done. When every file of the patch is reviewed, it continues into the next patch that still needs a review. <kbd>Shift</kbd>+<kbd>F8</kbd> goes back. The change you are on is highlighted in the line-number gutter.
 
-The file list is a checklist. A file is marked reviewed when you have visited each of its changes, or when you click its circle, press <kbd>Space</kbd> in the list or <kbd>Ctrl</kbd>+<kbd>Space</kbd> anywhere. The bar above the list shows progress. Marks are a navigation aid. The **I have reviewed the changes** box (<kbd>Alt</kbd>+<kbd>R</kbd>) is the confirmation Apply needs, and it turns cyan once every file is marked.
+The file list is a checklist. A file is marked reviewed when you have visited each of its changes, or when you click its circle, press <kbd>Space</kbd> in the list or <kbd>Ctrl</kbd>+<kbd>Space</kbd> anywhere. The bar above the list shows progress, and the icon on the patch's tab shows where it stands. Marks are a navigation aid. The **I have reviewed the changes** box (<kbd>Alt</kbd>+<kbd>R</kbd>) is the confirmation Apply needs, and it turns cyan once every file is marked.
 
 Other tools above the comparison:
 
@@ -43,9 +55,19 @@ Binary files and files beyond the display limits show their size and SHA-256 has
 
 ## Notes and commit messages
 
-If the patch sits in a folder with a `__README.html` delivery report that names this patch, the **Notes** tab shows its title, what changed, the to-do list, open issues, checks and the commit message. Required to-do items put a count on the tab. Reports for other patches are ignored. For `git format-patch` emails, the commit message comes from the email itself.
+If the patch comes with a `__README.html` delivery report that names it, the **Notes** tab shows the report's title, what changed, the to-do list, open issues, checks and the commit message. For a single patch file the report has to sit in the same folder; in a ZIP bundle it sits next to the patches. Reports for other patches are ignored. For `git format-patch` emails, the commit message comes from the email itself.
 
-**Copy commit message** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>) puts it on the clipboard. After a verified apply it is copied automatically; you can turn that off in Settings.
+Required to-do items put a count on the tab. The first one is repeated in the status line after Apply and after the commit.
+
+**Copy commit message** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>) puts the message on the clipboard. After a verified apply it is copied automatically; you can turn that off in **Settings → Commit**.
+
+## Edit the result
+
+Press <kbd>F2</kbd> or **Edit** above a file to change what the file will look like after the patch. The Compare view turns into an editor with the file's full result. <kbd>Ctrl</kbd>+<kbd>S</kbd> saves your version into the patch, <kbd>Esc</kbd> leaves without saving.
+
+On save, Patch2Repo rewrites only that file's section of the patch, checks the new patch against the repository and confirms that it produces exactly your text and leaves every other file as before. The patch file is then overwritten. The old bytes go to `patch-edits` in the data folder first. A patch inside a ZIP bundle is replaced inside the archive, and its copy in `changed-files` is updated too. The review confirmation is cleared, so check the change and confirm again before applying.
+
+Editing works for text files up to 4 MiB in UTF-8, UTF-16 or Windows-1252, with LF or CRLF line endings kept as they were. Deleted, renamed and binary files stay read-only. If the patch file changed on disk since you opened it, nothing is saved.
 
 ## Edit a draft
 
@@ -55,13 +77,45 @@ In the **Patch** tab choose **Edit draft** to fix a patch before applying it. Ed
 
 <kbd>Ctrl</kbd>+<kbd>Enter</kbd> or **Apply patch** repeats every check, compares the repository with the reviewed snapshot, saves a recovery ZIP and applies the same bytes through Git. The working files are then compared with the preview.
 
-Apply changes working files only. New files stay untracked, nothing is staged, and unrelated local work is kept. When a check fails there is no force option: get a patch made for your current files, or resolve the difference in your editor first.
+Apply changes working files only. New files stay untracked until you commit, nothing is staged, and unrelated local work is kept. When a check fails there is no force option: get a patch made for your current files, or resolve the difference in your editor first.
 
-**Close after apply** is remembered. The window closes only after a verified apply and stays open on errors or when patches are queued.
+When another open patch targets the same repository, it is checked again after each apply and after each commit. If its files are unchanged, its review marks and confirmation stay. If the other patch touched the same files, the preview is rebuilt and needs a new review.
+
+## Commit and push
+
+After a verified apply the main button reads **Commit**. <kbd>Ctrl</kbd>+<kbd>Enter</kbd> commits with the message from the **Commit** tab, where you can edit it first. **Use report message** brings back the report's version.
+
+A commit contains only the files of that patch, including deletions and new files. Other staged changes stay staged and other edits stay in the working tree. Before committing, Patch2Repo checks what the commit would contain and asks first when:
+
+- a file already had uncommitted edits before the patch, so those edits would be committed too,
+- a file changed after Apply,
+- a new file matches `.gitignore`, so it is left out.
+
+A commit is refused while HEAD is detached, during a merge or rebase, or when Git does not know your name and email yet. If the files already match the last commit, for example because you committed them in another client, nothing is committed. Commit hooks run as usual; when a hook rejects the commit, files Patch2Repo marked for adding are unmarked again.
+
+**Push** sends the branch to its upstream with a plain `git push`. Patch2Repo never forces a push and never creates an upstream. A branch without one has to be published once from your Git client. When the remote has commits you do not have, the push stops and your commit stays local. A failed push can be retried with <kbd>Ctrl</kbd>+<kbd>Enter</kbd>. Git's credential helper handles sign-in; Git Credential Manager may show its sign-in window the first time.
+
+The menu next to the main button has three switches, also in **Settings → Commit**:
+
+| Switch | Effect |
+| --- | --- |
+| Commit after apply | One <kbd>Ctrl</kbd>+<kbd>Enter</kbd> applies and commits |
+| Push after commit | Pushes right after each commit |
+| Close when done | Closes the patch's tab when its last step succeeded, and the window when no patches are left |
+
+Errors, refused commits and failed pushes always keep the tab open.
+
+## Several patches at once
+
+With two or more tabs open, **Apply all** and **Commit all** appear in the header.
+
+**Apply all** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>) applies every patch whose review you confirmed, in tab order, and commits each one too when **Commit after apply** is on. It stops at the first problem and tells you where. A patch whose files were changed by an earlier one in the same run is skipped and needs a new review.
+
+**Commit all** commits every applied patch with its own message, across all repositories, in tab order. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> does this when nothing is left to apply.
 
 ## Recovery copies
 
-Before every write the app saves a ZIP in `%LOCALAPPDATA%\PatchToRepo\backups`. **Recovery** in the bottom bar opens the folder.
+Before every write the app saves a ZIP in `%LOCALAPPDATA%\Patch2Repo\backups`. **Recovery** in the bottom bar opens the folder.
 
 | Entry | Content |
 | --- | --- |
@@ -73,16 +127,24 @@ A `before_sha256` of `null` means the file did not exist; an `after_sha256` of `
 
 ## Settings
 
-**Settings** (<kbd>Ctrl</kbd>+<kbd>,</kbd>) covers the Git executable, the code font and size, automatic commit message copying, the editor used by **Open in editor**, saved repositories and the Explorer menu.
+**Settings** (<kbd>Ctrl</kbd>+<kbd>,</kbd>) has four pages.
 
-Git is found automatically in the Git for Windows folders, on `PATH`, and in Visual Studio or GitHub Desktop. For the editor, **Auto** picks Visual Studio Code, Visual Studio, Notepad++ or Notepad, in that order. A custom command can use `{file}` and `{line}`, for example `"C:\Tools\editor.exe" --line {line} "{file}"`. Batch files are not accepted as editors.
+**General** covers the Git executable, the code font and size, and the editor used by **Open in editor**. Git is found automatically in the Git for Windows folders, on `PATH`, and in Visual Studio or GitHub Desktop. For the editor, **Auto** picks Visual Studio Code, Visual Studio, Notepad++ or Notepad, in that order. Editors are found through their install folders, the Windows registry and `PATH`. When an editor sits somewhere unusual, choose its program file with **Browse**; that path wins over detection. A custom command can use `{file}` and `{line}`, for example `"C:\Tools\editor.exe" --line {line} "{file}"`. Batch files are not accepted as editors.
 
-**Forget missing folders** cleans up repositories that were moved or deleted. Forgetting a repository never touches its files.
+**Commit** holds the switches described above and whether the message is copied after Apply.
+
+**Repositories** lists the saved repositories. **Forget missing folders** cleans up repositories that were moved or deleted. Forgetting a repository never touches its files.
+
+**System** controls the Explorer menu and shows the data folder. Tick where **Review with Patch2Repo** should appear: patch files, ZIP archives, folders. When the menu is installed, saving applies the change right away. **Install / repair** registers the ticked entries again and **Remove menu** removes them all. **Open data folder** opens the folder with settings, recovery copies and the log.
 
 ## Updating and removing
 
-Close the app and run `Setup-Windows.cmd` again from the newer source. For a standalone build, start the new version and choose **Settings → Install / repair menu**. Older installed copies are cleaned up the next time the app starts.
+Close the app and run `Setup-Windows.cmd` again from the newer source. For a standalone build, start the new version and choose **Settings → System → Install / repair**. Older installed copies are cleaned up the next time the app starts.
 
-`Uninstall-Windows.cmd` removes the Explorer menu, the Start menu shortcuts, the private Python environment and the installed copies, then asks whether to delete settings and recovery copies too. **Settings → Remove menu** and the **Remove context menu** Start menu shortcut remove only the menu.
+`Uninstall-Windows.cmd` removes the Explorer menu, the Start menu shortcuts, the private Python environment and the installed copies, then asks whether to delete settings and recovery copies too. **Remove menu** and the **Remove context menu** Start menu shortcut remove only the menu.
 
-Settings live in `%LOCALAPPDATA%\PatchToRepo\preferences.sqlite3`, and `application.log` in the same folder rotates at 1 MiB. A damaged settings file is renamed and replaced with a fresh one, so the app still starts. On Linux the folder is `$XDG_DATA_HOME/patch-to-repo`. On first start, repositories and the Git path saved by the earlier AutoIt version of Patch to Repo are imported from `HKCU\Software\PatchToRepo`.
+Settings live in `%LOCALAPPDATA%\Patch2Repo\preferences.sqlite3`, and `application.log` in the same folder rotates at 1 MiB. A damaged settings file is renamed and replaced with a fresh one, so the app still starts. On Linux the folder is `$XDG_DATA_HOME/patch2repo`.
+
+### Coming from Patch to Repo 1.1
+
+Patch2Repo is the new name of Patch to Repo. On the first start it copies the settings and saved repositories from `%LOCALAPPDATA%\PatchToRepo` and moves the recovery copies over. Setup removes the old program files and the old **Review and apply patch** menu entry; the old folder keeps a copy of the old settings until you delete it. Repositories and the Git path saved by the earlier AutoIt version are still imported from `HKCU\Software\PatchToRepo`.

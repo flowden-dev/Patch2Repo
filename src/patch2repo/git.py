@@ -34,11 +34,13 @@ class Result:
         return self
 
 
-def environment() -> dict[str, str]:
+def environment(prompts: bool = False) -> dict[str, str]:
+    """Clean Git environment. Prompts stay off except for push, where a credential
+    helper may need to show its sign-in window."""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
-    env.update(
-        GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", LC_ALL="C", LANG="C"
-    )
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", LC_ALL="C", LANG="C")
+    if not prompts:
+        env["GIT_TERMINAL_PROMPT"] = "0"
     return env
 
 
@@ -97,6 +99,8 @@ class Git:
         data: bytes | None = None,
         timeout: int = 45,
         max_output: int = MAX_OUTPUT,
+        prompts: bool = False,
+        extra_env: dict[str, str] | None = None,
     ) -> Result:
         command = [
             self.executable,
@@ -120,14 +124,15 @@ class Git:
                     input=data,
                     stdout=out,
                     stderr=err,
-                    env=environment(),
+                    env={**environment(prompts), **(extra_env or {})},
                     timeout=timeout,
                     creationflags=flags,
                     check=False,
                 )
             except subprocess.TimeoutExpired as exc:
                 raise GitError(
-                    "Git timed out. If this happened during Apply, inspect the recovery bundle and working files before retrying."
+                    f"Git timed out after {timeout} seconds. If this happened during Apply, inspect "
+                    "the recovery bundle and working files before retrying."
                 ) from exc
             except OSError as exc:
                 raise GitError(f"Git could not start: {exc}") from exc

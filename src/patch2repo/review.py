@@ -1,19 +1,19 @@
+"""One patch under review: repository choice, comparison, apply, commit and push."""
+
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
-import re
 import traceback
-from collections import deque
 from pathlib import Path, PurePosixPath
 
-from PySide6.QtCore import QByteArray, QEvent, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import (
-    QAction,
     QColor,
     QDesktopServices,
-    QIcon,
     QKeySequence,
+    QShortcut,
     QSyntaxHighlighter,
     QTextCharFormat,
 )
@@ -21,18 +21,14 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QDialog,
     QFileDialog,
-    QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QMainWindow,
     QMenu,
     QMessageBox,
     QPlainTextEdit,
-    QProgressBar,
     QPushButton,
     QSplitter,
     QStackedWidget,
@@ -44,15 +40,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, icons
-from . import notes as patch_notes
+from . import icons
 from .components import (
     ROLE_BRANCH,
     ROLE_INDEX,
     ROLE_INFO,
     ROLE_STATUS,
-    DropOverlay,
-    EmptyState,
+    CommitPanel,
     FileDelegate,
     NotesView,
     RepoCombo,
@@ -60,62 +54,21 @@ from .components import (
     ScanStrip,
     SearchField,
     StatusBanner,
-    app_pixmap,
     file_tag,
 )
-from .desktop import open_in_editor, resolve_editor, reveal
+from .desktop import missing_editor_message, open_in_editor, resolve_editor, reveal
 from .diff import display_text, render
-from .engine import Applied, ApplyError, Engine, Review
-from .git import Git
-from .integration import install_menu, menu_state, prune_installations, uninstall_menu
-from .notes import Notes
+from .edits import edit_blocker, editable
+from .engine import Applied, ApplyError, CommitError, CommitPlan, Committed, Pushed, commit_message
 from .overview import ChangeCountDelegate, counts_html
 from .patch import Patch, PatchError
-from .storage import Store, path_key
-from .theme import RESOURCES, C, code_family
-from .widgets import DiffView
+from .sources import Source, save_patch
+from .storage import path_key
+from .theme import C
+from .widgets import DiffView, SourceEditor
 
-TAB_COMPARE, TAB_SOURCE, TAB_NOTES, TAB_LOG = range(4)
-QUEUE_LIMIT = 20
-
-KEYS = {
-    "open": "Ctrl+O",
-    "open_next": "Ctrl+Shift+O",
-    "save_copy": "Ctrl+Shift+S",
-    "settings": "Ctrl+,",
-    "scan": "F6",
-    "check": "F5",
-    "next_change": "F8",
-    "prev_change": "Shift+F8",
-    "next_file": "Alt+Down",
-    "prev_file": "Alt+Up",
-    "mark": "Ctrl+Space",
-    "find": "Ctrl+F",
-    "goto_file": "Ctrl+P",
-    "whitespace": "Alt+W",
-    "editor": "Ctrl+E",
-    "reveal": "Ctrl+Shift+E",
-    "copy_commit": "Ctrl+Shift+C",
-    "apply": "Ctrl+Return",
-    "help": "F1",
-}
-
-
-def natural_key(path: str) -> list:
-    name = Path(path).name.casefold()
-    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)]
-
-
-def read_patch(path: Path) -> tuple[Patch, Notes | None, Path]:
-    try:
-        patch = Patch.read(path)
-    except FileNotFoundError as exc:
-        raise PatchError(f"The patch file no longer exists: {path}") from exc
-    except IsADirectoryError as exc:
-        raise PatchError(f"Choose a patch file, not a folder: {path}") from exc
-    except PermissionError as exc:
-        raise PatchError(f"The patch file is locked or not readable: {path}") from exc
-    return patch, patch_notes.load(path, patch.data, patch.name), path
+TAB_COMPARE, TAB_SOURCE, TAB_NOTES, TAB_COMMIT, TAB_LOG = range(5)
+STAGES = ("review", "applied", "committed", "pushed")
 
 
 class Job(QThread):
@@ -156,24 +109,34 @@ class PatchHighlighter(QSyntaxHighlighter):
                 return
 
 
-class MainWindow(QMainWindow):
-    def __init__(self, store: Store, initial: str | None = None):
+def same_root(a, b) -> bool:
+    return bool(a and b) and path_key(a) == path_key(b)
+
+
+class ReviewTab(QWidget):
+    """Everything about one patch. The main window hosts one per open patch."""
+
+    changed = Signal()
+    chain_finished = Signal(bool)
+    repository_written = Signal(str)
+
+    def __init__(self, host, source: Source):
         super().__init__()
-        self.store = store
-        self.engine: Engine | None = None
-        self.git_version = ""
+        self.host = host
+        self.source = source
         self.patch: Patch | None = None
-        self.patch_path: Path | None = None
-        self.notes: Notes | None = None
-        self.review: Review | None = None
+        self.notes = source.notes
+        self.review = None
         self._job: Job | None = None
+        self._job_kind = ""
+        self._job_root = ""
+        self._pending = None
         self._render_jobs: set[Job] = set()
         self._active_render: Job | None = None
         self._render_generation = 0
         self._prefetching: int | None = None
         self._pending_start = "first"
         self._current = -1
-        self._queue: deque[str] = deque()
         self._seen: set[int] = set()
         self._reviewed: set[int] = set()
         self._visited: dict[int, set[int]] = {}
@@ -185,51 +148,34 @@ class MainWindow(QMainWindow):
         self._source_loading = False
         self._source_editing = False
         self._applied = False
+        self._stage = "review"
+        self._plan: CommitPlan | None = None
+        self._commit: Committed | None = None
+        self._pushed: Pushed | None = None
+        self._push_failed = False
+        self._chain = False
+        self._wrote = ""
+        self._needs_target = False
+        self._revalidate_wanted = False
         self._last_backup: Path | None = None
-        self.setWindowTitle("Patch to Repo")
-        icon = QIcon(str(RESOURCES / "app.ico"))
-        icon.addFile(str(RESOURCES / "app.svg"))
-        self.setWindowIcon(icon)
-        self.resize(1440, 900)
-        self.setMinimumSize(980, 640)
-        self.setAcceptDrops(True)
+        self._editing: tuple[int, object] | None = None
         self._build()
-        family = code_family(self.store.get("code_font", None))
-        for editor in self.diff.editors():
-            editor.set_code_font(self.store.get("font_size", 11), family)
-        self._set_whitespace(self.store.get("show_whitespace", False) is True, save=False)
-        geometry = self.store.get("geometry")
-        if isinstance(geometry, str):
-            self.restoreGeometry(QByteArray.fromBase64(geometry.encode()))
-        self._refresh_repos()
-        self._update_empty_state()
-        QTimer.singleShot(0, lambda: self._initialize(initial))
+        self.host.apply_view_settings(self)
+        self.commit_panel.set_message(self.notes.commit if self.notes else "")
+        self.notes_view.show_notes(self.notes)
+        self._loaded(source.patch)
+
+    # construction
 
     def _build(self):
-        root = QWidget()
-        self.setCentralWidget(root)
-        layout = QVBoxLayout(root)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self._build_header())
         layout.addWidget(self._build_strip())
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 0)
-        self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(2)
-        self.progress.hide()
-        layout.addWidget(self.progress)
-        self.stack = QStackedWidget()
-        self.empty = EmptyState()
-        self.empty.open_requested.connect(self.open_dialog)
-        self.empty.add_requested.connect(self.add_repo)
-        self.stack.addWidget(self.empty)
-        self.stack.addWidget(self._build_workspace())
-        layout.addWidget(self.stack, 1)
+        self.workspace = self._build_workspace()
+        layout.addWidget(self.workspace, 1)
         self.dock = self._build_dock()
         layout.addWidget(self.dock)
-        self.overlay = DropOverlay(root)
-        self._build_actions()
         self._controls()
 
     def _tool(self, icon_name, tip, slot, tone="dim", text="", object_name="ghost"):
@@ -256,74 +202,44 @@ class MainWindow(QMainWindow):
         button.clicked.connect(slot)
         return button
 
-    def _build_header(self):
-        header = QWidget()
-        header.setObjectName("header")
-        row = QHBoxLayout(header)
-        row.setContentsMargins(14, 9, 10, 9)
-        row.setSpacing(10)
-        logo = QLabel()
-        logo.setPixmap(app_pixmap(26, self.devicePixelRatioF()))
-        row.addWidget(logo)
-        mark = QLabel(f'patch<span style="color:{C.SIGNAL}">→</span>repo')
-        mark.setObjectName("wordmark")
-        row.addWidget(mark)
-        version = QLabel(__version__)
-        version.setObjectName("version")
-        row.addWidget(version)
-        divider = QFrame()
-        divider.setFrameShape(QFrame.Shape.VLine)
-        divider.setStyleSheet(f"color: {C.LINE_STRONG};")
-        row.addSpacing(6)
-        row.addWidget(divider)
-        row.addSpacing(6)
-        self.patch_icon = QLabel()
-        self.patch_icon.setPixmap(icons.pixmap("patch", "dim", 18, self.devicePixelRatioF()))
-        row.addWidget(self.patch_icon)
-        identity = QVBoxLayout()
-        identity.setSpacing(0)
-        line = QHBoxLayout()
-        line.setSpacing(12)
-        self.patch_label = QLabel("No patch loaded")
-        self.patch_label.setObjectName("patchName")
-        self.patch_label.setTextFormat(Qt.TextFormat.PlainText)
-        line.addWidget(self.patch_label)
-        self.summary = QLabel("")
-        self.summary.setObjectName("patchMeta")
-        line.addWidget(self.summary)
-        line.addStretch()
-        identity.addLayout(line)
-        self.note_title = QLabel("")
-        self.note_title.setObjectName("noteTitle")
-        self.note_title.setTextFormat(Qt.TextFormat.PlainText)
-        self.note_title.hide()
-        identity.addWidget(self.note_title)
-        row.addLayout(identity, 1)
-        self.next_patch = QPushButton(icons.icon("layers", "amber"), " Next")
-        self.next_patch.setObjectName("queue")
-        self.next_patch.setToolTip(f"Open the next queued patch · {KEYS['open_next']}")
-        self.next_patch.clicked.connect(self._open_next)
-        self.next_patch.hide()
-        row.addWidget(self.next_patch)
-        self.open_button = self._tool(
-            "folder-open", f"Open patch · {KEYS['open']}", self.open_dialog, "text", "Open", ""
-        )
-        row.addWidget(self.open_button)
-        self.settings_button = self._tool(
-            "sliders", f"Settings · {KEYS['settings']}", self.settings
-        )
-        row.addWidget(self.settings_button)
-        self.menu_button = self._tool("menu", "More", None)
-        self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        row.addWidget(self.menu_button)
-        return header
-
     def _build_strip(self):
+        keys = self.host.KEYS
         strip = QWidget()
         strip.setObjectName("strip")
         column = QVBoxLayout(strip)
         column.setContentsMargins(14, 10, 14, 10)
         column.setSpacing(8)
+        identity = QHBoxLayout()
+        identity.setSpacing(10)
+        self.patch_icon = QLabel()
+        self.patch_icon.setPixmap(
+            icons.pixmap(
+                "archive" if self.source.archive else "patch",
+                "signal",
+                18,
+                self.devicePixelRatioF(),
+            )
+        )
+        identity.addWidget(self.patch_icon)
+        self.patch_label = QLabel("")
+        self.patch_label.setObjectName("patchName")
+        self.patch_label.setTextFormat(Qt.TextFormat.PlainText)
+        identity.addWidget(self.patch_label)
+        self.summary = QLabel("")
+        self.summary.setObjectName("patchMeta")
+        identity.addWidget(self.summary)
+        self.note_title = QLabel("")
+        self.note_title.setObjectName("noteTitle")
+        self.note_title.setTextFormat(Qt.TextFormat.PlainText)
+        self.note_title.hide()
+        identity.addSpacing(6)
+        identity.addWidget(self.note_title, 1)
+        identity.addStretch()
+        self.origin = QLabel("")
+        self.origin.setObjectName("faint")
+        self.origin.setTextFormat(Qt.TextFormat.PlainText)
+        identity.addWidget(self.origin)
+        column.addLayout(identity)
         row = QHBoxLayout()
         row.setSpacing(6)
         self.repos = RepoCombo()
@@ -341,10 +257,10 @@ class MainWindow(QMainWindow):
         row.addWidget(self.scan_strip)
         row.addSpacing(4)
         self.detect_button = self._tool(
-            "scan", f"Scan saved repositories · {KEYS['scan']}", self.detect, "signal", "Scan", ""
+            "scan", f"Scan saved repositories · {keys['scan']}", self.detect, "signal", "Scan", ""
         )
         self.check_button = self._tool(
-            "shield-check", f"Check again · {KEYS['check']}", self.check, "dim", "Check", ""
+            "shield-check", f"Check again · {keys['check']}", self.check, "dim", "Check", ""
         )
         self.add_button = self._tool(
             "folder-plus", "Add a repository", self.add_repo, "dim", "Add", ""
@@ -359,6 +275,7 @@ class MainWindow(QMainWindow):
         return strip
 
     def _build_workspace(self):
+        keys = self.host.KEYS
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setHandleWidth(1)
         sidebar = QWidget()
@@ -388,7 +305,7 @@ class MainWindow(QMainWindow):
         side.addLayout(meter_row)
         filter_row = QHBoxLayout()
         filter_row.setContentsMargins(10, 0, 10, 8)
-        self.file_filter = SearchField("filter", f"Filter files  {KEYS['goto_file']}")
+        self.file_filter = SearchField("filter", f"Filter files  {keys['goto_file']}")
         self.file_filter.textChanged.connect(self._filter_files)
         self.file_filter.returnPressed.connect(self._filter_accept)
         filter_row.addWidget(self.file_filter)
@@ -438,22 +355,31 @@ class MainWindow(QMainWindow):
         bar_row.addStretch()
         self.mark_button = self._tool(
             "check-circle",
-            f"Mark this file reviewed · {KEYS['mark']}",
+            f"Mark this file reviewed · {keys['mark']}",
             self._toggle_mark,
             "dim",
             "Reviewed",
             "",
         )
         self.mark_button.setCheckable(True)
+        self.edit_result_button = self._tool(
+            "edit",
+            f"Edit the result of this file and save it into the patch · {keys['edit_result']}",
+            self.edit_result,
+            "signal",
+            "Edit",
+            "",
+        )
         self.editor_button = self._tool(
-            "code", f"Open in editor · {KEYS['editor']}", self._open_in_editor
+            "code", f"Open in editor · {keys['editor']}", self._open_in_editor
         )
         self.reveal_button = self._tool(
-            "folder-search", f"Show in Explorer · {KEYS['reveal']}", self._reveal_file
+            "folder-search", f"Show in Explorer · {keys['reveal']}", self._reveal_file
         )
         self.copy_path_button = self._tool("copy", "Copy the file path", self._copy_path)
         for button in (
             self.mark_button,
+            self.edit_result_button,
             self.editor_button,
             self.reveal_button,
             self.copy_path_button,
@@ -474,7 +400,7 @@ class MainWindow(QMainWindow):
         toolbar.setSpacing(6)
         self.prev_change = self._tool(
             "chevron-up",
-            f"Previous change · {KEYS['prev_change']}",
+            f"Previous change · {keys['prev_change']}",
             lambda: self._step_change(-1),
             "text",
             "",
@@ -482,7 +408,7 @@ class MainWindow(QMainWindow):
         )
         self.next_change = self._tool(
             "chevron-down",
-            f"Next change, continues in the next file · {KEYS['next_change']}",
+            f"Next change, continues in the next file and patch · {keys['next_change']}",
             lambda: self._step_change(1),
             "text",
             "",
@@ -501,10 +427,10 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(self.find_text)
         toolbar.addStretch()
         self.whitespace_button = self._tool(
-            "pilcrow", f"Show spaces and tabs · {KEYS['whitespace']}", None
+            "pilcrow", f"Show spaces and tabs · {keys['whitespace']}", None
         )
         self.whitespace_button.setCheckable(True)
-        self.whitespace_button.toggled.connect(self._set_whitespace)
+        self.whitespace_button.toggled.connect(self.host.set_whitespace)
         toolbar.addWidget(self.whitespace_button)
         self.encoding = QComboBox()
         self.encoding.addItems(["Auto", "utf-8", "cp1252", "cp949", "latin-1", "utf-16"])
@@ -512,7 +438,10 @@ class MainWindow(QMainWindow):
         self.encoding.currentTextChanged.connect(self._encoding_changed)
         toolbar.addWidget(self.encoding)
         comparison.addWidget(toolbar_widget)
-        comparison.addWidget(self.diff, 1)
+        self.compare_stack = QStackedWidget()
+        self.compare_stack.addWidget(self.diff)
+        self.compare_stack.addWidget(self._build_edit_page())
+        comparison.addWidget(self.compare_stack, 1)
         self.tabs.addTab(compare, icons.icon("columns"), "Compare")
 
         source_page = QWidget()
@@ -533,18 +462,24 @@ class MainWindow(QMainWindow):
         self.source_note.setObjectName("faint")
         self.source_note.setWordWrap(True)
         source_layout.addWidget(self.source_note)
-        self.source = QPlainTextEdit()
-        self.source.setObjectName("source")
-        self.source.setReadOnly(True)
-        self.source.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.source_highlighter = PatchHighlighter(self.source.document())
-        self.source.textChanged.connect(self._source_changed)
-        source_layout.addWidget(self.source, 1)
+        self.source_view = QPlainTextEdit()
+        self.source_view.setObjectName("source")
+        self.source_view.setReadOnly(True)
+        self.source_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.source_highlighter = PatchHighlighter(self.source_view.document())
+        self.source_view.textChanged.connect(self._source_changed)
+        source_layout.addWidget(self.source_view, 1)
         self.tabs.addTab(source_page, icons.icon("file-code"), "Patch")
 
         self.notes_view = NotesView()
         self.notes_view.copy_commit.connect(self._copy_commit)
         self.tabs.addTab(self.notes_view, icons.icon("notes"), "Notes")
+
+        self.commit_panel = CommitPanel()
+        self.commit_panel.commit_requested.connect(self.commit)
+        self.commit_panel.copy_requested.connect(self._copy_commit)
+        self.commit_panel.editor.textChanged.connect(self._message_changed)
+        self.tabs.addTab(self.commit_panel, icons.icon("commit"), "Commit")
 
         self.diagnostics = QPlainTextEdit()
         self.diagnostics.setObjectName("log")
@@ -556,7 +491,37 @@ class MainWindow(QMainWindow):
         self.splitter.setSizes([300, 1140])
         return self.splitter
 
+    def _build_edit_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        bar = QWidget()
+        bar.setObjectName("editBar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(12, 6, 10, 6)
+        row.setSpacing(8)
+        self.edit_label = QLabel("")
+        self.edit_label.setObjectName("dim")
+        self.edit_label.setTextFormat(Qt.TextFormat.PlainText)
+        row.addWidget(self.edit_label, 1)
+        self.save_edit_button = self._button("Save to patch", self.save_edit, "save", "signal")
+        self.save_edit_button.setToolTip("Write this file's new result into the patch · Ctrl+S")
+        self.cancel_edit_button = self._button("Cancel", self.cancel_edit, "x")
+        self.cancel_edit_button.setToolTip("Leave without saving · Esc")
+        row.addWidget(self.save_edit_button)
+        row.addWidget(self.cancel_edit_button)
+        layout.addWidget(bar)
+        self.result_editor = SourceEditor()
+        self.result_editor.setObjectName("resultEditor")
+        layout.addWidget(self.result_editor, 1)
+        escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), page)
+        escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        escape.activated.connect(self.cancel_edit)
+        return page
+
     def _build_dock(self):
+        keys = self.host.KEYS
         dock = QWidget()
         dock.setObjectName("dock")
         bottom = QHBoxLayout(dock)
@@ -565,211 +530,314 @@ class MainWindow(QMainWindow):
         self.copy_commit_button = self._button(
             "Copy commit message", self._copy_commit, "commit", "signal"
         )
-        self.copy_commit_button.setToolTip(f"Copy the commit message · {KEYS['copy_commit']}")
+        self.copy_commit_button.setToolTip(f"Copy the commit message · {keys['copy_commit']}")
         bottom.addWidget(self.copy_commit_button)
         self.backup_button = self._tool(
-            "lifebuoy", "Open the recovery copies folder", self._open_backups, "dim", "Recovery", ""
+            "lifebuoy",
+            "Open the recovery copies folder",
+            self.host.open_backups,
+            "dim",
+            "Recovery",
+            "",
         )
         bottom.addWidget(self.backup_button)
         bottom.addStretch()
-        options = QVBoxLayout()
-        options.setSpacing(4)
-        self.ack = QCheckBox("I have &reviewed the changes")
+        self.ack = QCheckBox("I have reviewed the changes")
         self.ack.setObjectName("ack")
-        self.ack.stateChanged.connect(self._controls)
-        options.addWidget(self.ack)
-        self.close_after_apply = QCheckBox("Close after apply")
-        self.close_after_apply.setChecked(self.store.get("close_after_apply", False) is True)
-        self.close_after_apply.setToolTip(
-            "Remembered. Closes only after a verified apply, never on errors or with patches queued."
-        )
-        self.close_after_apply.toggled.connect(self._set_close_after_apply)
-        options.addWidget(self.close_after_apply)
-        bottom.addLayout(options)
+        self.ack.setToolTip("Confirms your review. Apply needs it · Alt+R")
+        self.ack.stateChanged.connect(self._ack_changed)
+        bottom.addWidget(self.ack)
         bottom.addSpacing(6)
         self.apply_button = QPushButton(icons.icon("bolt", "void"), " Apply patch")
         self.apply_button.setObjectName("primary")
         self.apply_button.setIconSize(QSize(16, 16))
-        self.apply_button.setToolTip("Apply to the working files · Ctrl+Enter")
-        self.apply_button.clicked.connect(self.apply)
+        self.apply_button.clicked.connect(self.primary)
         self.glow = QGraphicsDropShadowEffect(self.apply_button)
         self.glow.setColor(QColor(63, 224, 255, 150))
         self.glow.setBlurRadius(22)
         self.glow.setOffset(0, 0)
         self.apply_button.setGraphicsEffect(self.glow)
         bottom.addWidget(self.apply_button)
-        QWidget.setTabOrder(self.close_after_apply, self.ack)
+        self.options_button = QToolButton()
+        self.options_button.setObjectName("options")
+        self.options_button.setIcon(icons.icon("chevron-down", "text"))
+        self.options_button.setToolTip("After apply: commit, push and close options")
+        self.options_button.setAccessibleName("Apply options")
+        self.options_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.options_button.setMenu(self.host.options_menu)
+        bottom.addWidget(self.options_button)
         QWidget.setTabOrder(self.ack, self.apply_button)
+        QWidget.setTabOrder(self.apply_button, self.options_button)
         return dock
 
-    def _action(self, menu, label, shortcut, slot, icon_name=None):
-        action = QAction(label, self)
-        if shortcut:
-            action.setShortcut(QKeySequence(shortcut))
-        if icon_name:
-            action.setIcon(icons.icon(icon_name))
-        action.triggered.connect(slot)
-        self.addAction(action)
-        if menu is not None:
-            menu.addAction(action)
-        return action
+    # state
 
-    def _build_actions(self):
-        menu = QMenu(self)
-        self._action(menu, "Open patch…", KEYS["open"], self.open_dialog, "folder-open")
-        self._action(menu, "Open next queued patch", KEYS["open_next"], self._open_next, "layers")
-        self._action(menu, "Save patch copy…", KEYS["save_copy"], self._save_copy, "save")
-        menu.addSeparator()
-        self._action(menu, "Scan saved repositories", KEYS["scan"], self.detect, "scan")
-        self._action(menu, "Check again", KEYS["check"], self.check, "shield-check")
-        self._action(menu, "Add repository…", None, self.add_repo, "folder-plus")
-        menu.addSeparator()
-        self._action(
-            menu, "Next change", KEYS["next_change"], lambda: self._step_change(1), "chevron-down"
-        )
-        self._action(
-            menu,
-            "Previous change",
-            KEYS["prev_change"],
-            lambda: self._step_change(-1),
-            "chevron-up",
-        )
-        self._action(
-            menu, "Next file", KEYS["next_file"], lambda: self._step_file(1), "chevrons-down"
-        )
-        self._action(
-            menu, "Previous file", KEYS["prev_file"], lambda: self._step_file(-1), "chevrons-up"
-        )
-        self._action(menu, "Mark file reviewed", KEYS["mark"], self._toggle_mark, "check-circle")
-        self._action(menu, "Find in code", KEYS["find"], self._focus_find, "search")
-        self._action(menu, "Go to file", KEYS["goto_file"], self._focus_filter, "filter")
-        self._action(
-            menu,
-            "Show spaces and tabs",
-            KEYS["whitespace"],
-            self.whitespace_button.toggle,
-            "pilcrow",
-        )
-        self._action(menu, "Open in editor", KEYS["editor"], self._open_in_editor, "code")
-        self._action(menu, "Show in Explorer", KEYS["reveal"], self._reveal_file, "folder-search")
-        menu.addSeparator()
-        self._action(menu, "Copy commit message", KEYS["copy_commit"], self._copy_commit, "commit")
-        self._action(menu, "Apply reviewed patch", KEYS["apply"], self.apply, "bolt")
-        self._action(menu, "Open recovery copies", None, self._open_backups, "lifebuoy")
-        menu.addSeparator()
-        self._action(menu, "Settings…", KEYS["settings"], self.settings, "sliders")
-        self._action(menu, "Keyboard shortcuts", KEYS["help"], self.help, "keyboard")
-        self._action(menu, "About Patch to Repo", None, self.about, "info")
-        menu.addSeparator()
-        self._action(menu, "Exit", None, self.close, "power")
-        for i in range(4):
-            self._action(
-                None, f"Tab {i + 1}", f"Ctrl+{i + 1}", lambda i=i: self.tabs.setCurrentIndex(i)
-            )
-        self._action(None, "Apply (keypad)", "Ctrl+Enter", self.apply)
-        self.menu_button.setMenu(menu)
+    @property
+    def engine(self):
+        return self.host.engine
+
+    @property
+    def store(self):
+        return self.host.store
+
+    @property
+    def stage(self) -> str:
+        return self._stage
 
     def _status(self, text, tone="info"):
         self.status.set(text, tone)
+        self.changed.emit()
+
+    def busy(self) -> bool:
+        return self._job is not None or self._pending is not None
 
     def idle(self) -> bool:
-        return self._job is None and not self._render_jobs
+        return not self.busy() and not self._render_jobs
+
+    def job_scope(self) -> tuple[str, str] | None:
+        return (self._job_kind, self._job_root) if self._job is not None else None
+
+    def ready_to_apply(self) -> bool:
+        return bool(
+            not self.busy()
+            and self.review
+            and self._review_target_matches()
+            and not self._draft_dirty
+            and not self._applied
+            and self._editing is None
+            and self.ack.isChecked()
+        )
+
+    def can_commit(self) -> bool:
+        return bool(not self.busy() and self._applied and self._stage == "applied" and self.review)
+
+    def can_push(self) -> bool:
+        return bool(
+            not self.busy()
+            and self._stage == "committed"
+            and self._commit is not None
+            and (self._push_failed or bool(self._plan and self._plan.upstream))
+        )
+
+    def finished(self) -> bool:
+        return self._stage in ("committed", "pushed") or (
+            self._applied and not self.host.option("commit_after_apply")
+        )
+
+    def has_message(self) -> bool:
+        return bool(self.commit_panel.message().strip())
+
+    def all_reviewed(self) -> bool:
+        return bool(self.review and self.patch and len(self._reviewed) == len(self.patch.files))
+
+    def target(self) -> str:
+        return self.repos.currentData() or ""
+
+    def title(self) -> str:
+        return self.patch.name if self.patch else self.source.name
+
+    def state(self) -> tuple[str, str, str]:
+        """(icon, tone, words) for the tab bar."""
+        if self._editing is not None:
+            return "edit", "warn", "editing a file"
+        if self._draft_dirty:
+            return "edit", "warn", "draft edited, check it again"
+        if self.busy():
+            return "scan", "signal", "working"
+        if self._stage == "pushed":
+            return "upload", "ok", "committed and pushed"
+        if self._stage == "committed":
+            return "commit", "ok", "committed"
+        if self._applied:
+            return "check-circle", "ok", "applied"
+        if self.review:
+            if self.ack.isChecked():
+                return "bolt", "signal", "reviewed, ready to apply"
+            if self.all_reviewed():
+                return "check-circle", "signal", "all files reviewed"
+            return "eye", "signal", f"{len(self._reviewed)}/{len(self.patch.files)} files reviewed"
+        tone = self.status.tone
+        if tone == "error":
+            return "x-circle", "error", "check failed"
+        if tone == "warn":
+            return "alert", "warn", "needs attention"
+        return "ring", "dim", "waiting for a repository"
 
     def _controls(self, *_):
-        busy = self._job is not None
+        busy = self.busy()
+        engine = self.engine is not None
         has_patch = self.patch is not None
+        editing = self._editing is not None
+        locked = busy or self.host.window_busy() or editing
         ready = bool(
             self.review
             and self._review_target_matches()
             and not self._draft_dirty
             and not self._applied
+            and not editing
         )
-        self.close_after_apply.setEnabled(not busy)
         navigable = not busy and bool(self.review) and bool(self.patch)
         for button in (self.prev_change, self.next_change):
             button.setEnabled(
                 navigable and (bool(self.diff.rendered.changes) or len(self.patch.files) > 1)
             )
-        for control in (
-            self.open_button,
-            self.settings_button,
-            self.add_button,
-            self.repos,
-            self.file_filter,
-            self.files,
-            self.encoding,
-            self.next_patch,
-            self.empty.open_button,
-            self.empty.add_button,
-        ):
-            control.setEnabled(not busy)
+        for control in (self.file_filter, self.files, self.encoding):
+            control.setEnabled(not locked)
+        for control in (self.add_button, self.repos):
+            control.setEnabled(not locked and not self._applied)
         self.detect_button.setEnabled(
-            not busy and has_patch and self.engine is not None and not self._draft_dirty
+            not locked and has_patch and engine and not self._draft_dirty and not self._applied
         )
         self.check_button.setEnabled(
-            not busy
+            not locked
             and has_patch
-            and self.engine is not None
+            and engine
             and self.repos.currentIndex() >= 0
             and not self._draft_dirty
+            and not self._applied
         )
-        self.ack.setEnabled(not busy and ready)
-        self.apply_button.setEnabled(not busy and ready and self.ack.isChecked())
-        self.glow.setEnabled(self.apply_button.isEnabled())
-        applied = self._applied and self.review is not None
-        if self.apply_button.property("applied") != applied:
-            self.apply_button.setProperty("applied", applied)
-            self.apply_button.setText(" Applied" if applied else " Apply patch")
-            self.apply_button.setIcon(icons.icon("check" if applied else "bolt", "void"))
-            self.apply_button.style().unpolish(self.apply_button)
-            self.apply_button.style().polish(self.apply_button)
-        self.edit_button.setEnabled(not busy and self._draft_editable and self.source.isReadOnly())
-        self.use_draft.setEnabled(not busy and self._draft_dirty)
-        self.discard_draft.setEnabled(not busy and self._draft_dirty)
-        self.save_copy.setEnabled(not busy and has_patch)
+        self.ack.setEnabled(not locked and ready)
+        self._update_primary(locked, ready)
+        self.edit_button.setEnabled(
+            not locked
+            and self._draft_editable
+            and self.source_view.isReadOnly()
+            and not self._applied
+        )
+        self.use_draft.setEnabled(not locked and self._draft_dirty)
+        self.discard_draft.setEnabled(not locked and self._draft_dirty)
+        self.save_copy.setEnabled(not locked and has_patch)
         self.folder_button.setEnabled(self.repos.currentIndex() >= 0)
         file_ready = has_patch and self._current >= 0
-        self.mark_button.setEnabled(bool(self.review) and file_ready)
+        self.mark_button.setEnabled(bool(self.review) and file_ready and not editing)
+        self.edit_result_button.setEnabled(
+            not locked
+            and bool(self.review)
+            and file_ready
+            and not self._applied
+            and not self._draft_dirty
+        )
+        self.save_edit_button.setEnabled(editing and not busy)
+        self.cancel_edit_button.setEnabled(editing and not busy)
         for button in (self.editor_button, self.reveal_button, self.copy_path_button):
             button.setEnabled(file_ready and self.repos.currentIndex() >= 0)
-        self.copy_commit_button.setEnabled(bool(self.notes and self.notes.commit))
-        self.copy_commit_button.setVisible(bool(self.notes and self.notes.commit))
-        self.source.setReadOnly(busy or not self._draft_editable or not self._source_editing)
-        self.progress.setVisible(busy)
-        self.dock.setVisible(has_patch)
-        self.next_patch.setVisible(bool(self._queue))
-        self.next_patch.setText(f" Next  {len(self._queue)}")
-        if self._queue:
-            self.next_patch.setToolTip(
-                f"Open {Path(self._queue[0]).name} · {KEYS['open_next']}\n"
-                + "\n".join(Path(p).name for p in list(self._queue)[1:6])
-            )
+        has_message = self.has_message()
+        self.copy_commit_button.setEnabled(has_message)
+        self.copy_commit_button.setVisible(has_message)
+        self.commit_panel.button.setEnabled(self.can_commit() and not locked)
+        self.commit_panel.editor.setReadOnly(self._stage != "review" and self._stage != "applied")
+        self.source_view.setReadOnly(
+            busy or not self._draft_editable or not self._source_editing or self._applied
+        )
         self._update_review_progress()
+        self.changed.emit()
+
+    def _update_primary(self, locked: bool, ready: bool):
+        commit_next = self.host.option("commit_after_apply")
+        push_next = self.host.option("push_after_commit")
+        stage = self._stage
+        done = False
+        if not self._applied:
+            icon = "bolt"
+            if commit_next and self.has_message():
+                text = "Apply, commit & push" if push_next else "Apply & commit"
+            else:
+                text = "Apply patch"
+            enabled = ready and self.ack.isChecked()
+            tip = "Apply to the working files · Ctrl+Enter"
+        elif stage == "applied":
+            icon, text = "commit", "Commit & push" if push_next else "Commit"
+            enabled = bool(self.review) and not (self._plan and self._plan.problem)
+            tip = (
+                self._plan.problem
+                if self._plan and self._plan.problem
+                else "Commit the patch's files with the message from the Commit tab · Ctrl+Enter"
+            )
+        elif stage == "committed" and self.can_push():
+            icon, text, enabled = "upload", "Push", True
+            tip = f"Push {self._commit.branch} to its upstream · Ctrl+Enter"
+        else:
+            icon, done, enabled = "check", True, False
+            text = (
+                "Pushed" if stage == "pushed" else "Committed" if stage == "committed" else "Done"
+            )
+            tip = ""
+        enabled = enabled and not locked
+        self.apply_button.setEnabled(enabled)
+        self.apply_button.setToolTip(tip)
+        self.glow.setEnabled(enabled)
+        if self.apply_button.text() != f" {text}":
+            self.apply_button.setText(f" {text}")
+        state = "done" if done else ("applied" if self._applied and not enabled else "")
+        if (
+            self.apply_button.property("state") != state
+            or self.apply_button.property("icon") != icon
+        ):
+            self.apply_button.setProperty("state", state)
+            self.apply_button.setProperty("icon", icon)
+            self.apply_button.setIcon(icons.icon(icon, "void" if not done else "ok"))
+            self.apply_button.style().unpolish(self.apply_button)
+            self.apply_button.style().polish(self.apply_button)
 
     def _update_review_progress(self):
         total = len(self.patch.files) if self.patch else 0
         done = len(self._reviewed) if self.review else 0
         self.meter.set_progress(done, total if self.review else 0)
         self.viewed.setText(f"{done}/{total} reviewed" if self.review and total else "")
-        everything = bool(self.review and total and done == total)
+        everything = bool(self.review and total and done == total and not self._applied)
         if self.ack.property("ready") != everything:
             self.ack.setProperty("ready", everything)
             self.ack.style().unpolish(self.ack)
             self.ack.style().polish(self.ack)
 
-    def _run(self, message, work, success, failure=None):
-        if self._job:
-            return
+    def _ack_changed(self, *_):
+        self._controls()
+
+    def toggle_ack(self):
+        if self.ack.isEnabled():
+            self.ack.toggle()
+
+    # background jobs
+
+    def _run(self, message, work, success, failure=None, kind="read", root=None):
+        if self._job or self._pending:
+            return False
+        request = (message, work, success, failure, kind, str(root) if root else "")
+        if not self.host.may_start(self, kind, request[5]):
+            self._pending = request
+            self._status(f"Waiting for another patch to finish. Then: {message}", "busy")
+            self._controls()
+            return True
+        self._start(request)
+        return True
+
+    def resume(self) -> bool:
+        if self._pending is None or self._job is not None:
+            return False
+        request = self._pending
+        if not self.host.may_start(self, request[4], request[5]):
+            return False
+        self._pending = None
+        self._start(request)
+        return True
+
+    def cancel_pending(self):
+        self._pending = None
+
+    def _start(self, request):
+        message, work, success, failure, kind, root = request
         self._status(message, "busy")
         job = Job(work, self)
         self._job = job
+        self._job_kind, self._job_root = kind, root
 
         def finished():
             self._job = None
+            self._job_kind = self._job_root = ""
             self._controls()
             if job.error is not None:
                 self.diagnostics.appendPlainText(str(job.error))
-                logging.getLogger(__name__).error(
+                logging.getLogger("patch2repo").error(
                     "Background operation: %s\n%s", job.error, job.trace
                 )
                 if isinstance(job.error, ApplyError) and job.error.backup:
@@ -783,68 +851,27 @@ class MainWindow(QMainWindow):
                 success(job.value)
             job.deleteLater()
             self._controls()
+            if self._revalidate_wanted and not self.busy():
+                self._revalidate_wanted = False
+                self.revalidate()
+            self.host.job_finished(self)
 
         job.finished.connect(finished)
         self._controls()
         job.start()
 
-    def _initialize(self, initial=None):
-        def opened():
-            if not initial and self._queue:
-                self._open_next()
-            if initial:
-                first = sorted([initial, *self._queue], key=natural_key)[0]
-                if first != initial:
-                    self._queue.remove(first)
-                    self._queue.append(initial)
-                    self._queue = deque(sorted(self._queue, key=natural_key))
-                self.open_path(first)
+    def wait(self):
+        self._render_generation += 1
+        for job in list(self._render_jobs):
+            job.wait()
+        if self._job is not None:
+            self._job.wait()
 
-        def success(engine):
-            self.engine = engine
-            self._status("Ready. Open a patch, drop one here, or right-click one in Explorer.")
-            if self.store.recovered:
-                self._status(
-                    f"The settings file was damaged and has been set aside as {self.store.recovered.name}. "
-                    "Saved repositories need to be added again.",
-                    "warn",
-                )
-            self._update_empty_state()
-            opened()
+    # repositories
 
-        def failed(error):
-            self._status(str(error).splitlines()[0], "error")
-            self._update_empty_state()
-            opened()
-
-        def start():
-            git = Git(self.store.get("git", ""))
-            version = git.run(None, "--version").stdout.decode("utf-8", "replace").strip()
-            return Engine(git, self.store.folder), version
-
-        def unpack(result):
-            engine, self.git_version = result
-            success(engine)
-
-        self._run("Looking for Git…", start, unpack, failed)
-
-    def _update_empty_state(self):
-        repos = len(self._saved_repos())
-        git = self.git_version or (
-            "Git not found" if self.engine is None and self._job is None else ""
-        )
-        noun = "repository" if repos == 1 else "repositories"
-        self.empty.facts.setText(f"{git}    {repos} saved {noun}".strip())
-
-    def _save(self, action):
-        try:
-            action()
-            return True
-        except Exception as exc:
-            self.diagnostics.appendPlainText(f"Preferences could not be saved: {exc}")
-            self._status(f"Preferences could not be saved: {exc}", "error")
-            QMessageBox.warning(self, "Preferences could not be saved", str(exc))
-            return False
+    def engine_ready(self):
+        if self.patch and not self.review and not self._applied and not self.busy():
+            self.detect()
 
     def _review_target_matches(self):
         selected = self.repos.currentData()
@@ -872,20 +899,24 @@ class MainWindow(QMainWindow):
         self.diff.clear(message)
         self._controls()
 
-    def _saved_repos(self) -> list[str]:
-        try:
-            return self.store.repos()
-        except Exception as exc:
-            self.diagnostics.appendPlainText(f"Saved repositories could not be read: {exc}")
-            self._status(f"Saved repositories could not be read: {exc}", "error")
-            return []
+    def invalidate_for_settings(self):
+        if self._applied:
+            return
+        self._invalidate_review("Settings changed. Run Check again before applying.")
+        self._show_file_header(None, "Run Check again to rebuild the preview")
+        self._status("Settings saved. Run Check again before applying.")
+
+    def refresh_repos(self, selected=None):
+        if self.busy():
+            return
+        self._refresh_repos(selected or self.repos.currentData(), self._candidates)
 
     def _refresh_repos(self, selected=None, candidates=()):
         with QSignalBlocker(self.repos):
             self.repos.clear()
             known = {path_key(c.root): c for c in candidates}
             seen, paths = set(), []
-            for path in [str(c.root) for c in candidates] + self._saved_repos():
+            for path in [str(c.root) for c in candidates] + self.host.saved_repos():
                 key = path_key(path)
                 if key not in seen:
                     seen.add(key)
@@ -914,9 +945,13 @@ class MainWindow(QMainWindow):
                 )
             self.repos.setCurrentIndex(index)
         self.scan_strip.set_selected(self.repos.currentData() or "")
-        if self.review and not self._review_target_matches():
+        if self.review and not self._review_target_matches() and not self._applied:
             self._invalidate_review("Repository changed. Run Check again before applying.")
-        self._update_empty_state()
+        self.commit_panel.set_target(self._target_name())
+
+    def _target_name(self) -> str:
+        path = self.repos.currentData()
+        return (Path(path).name or path) if path else ""
 
     def _flag_repos(self, attention: bool):
         if self.repos.property("attention") != attention:
@@ -925,20 +960,43 @@ class MainWindow(QMainWindow):
             self.repos.style().polish(self.repos)
 
     def _pick_repo(self, path):
-        if self._job:
+        if self.busy() or self._applied:
             return
         index = self.repos.findData(path)
         if index >= 0 and index != self.repos.currentIndex():
             self.repos.setCurrentIndex(index)
 
+    def forget_repos(self, paths):
+        if self._applied:
+            return
+        current = self.repos.currentData()
+        if current and any(path_key(p) == path_key(current) for p in paths):
+            self.review = None
+            self.ack.setChecked(False)
+            current = None
+        self._candidates = tuple(
+            c for c in self._candidates if not any(path_key(p) == path_key(c.root) for p in paths)
+        )
+        self._refresh_repos(current, self._candidates)
+        self.scan_strip.set_results(
+            [
+                c
+                for c in self.scan_strip.cells
+                if not any(path_key(p) == path_key(c[0]) for p in paths)
+            ],
+            current or "",
+        )
+        self._controls()
+
     def detect(self):
-        if self._job or not self.patch or not self.engine or self._draft_dirty:
+        if self.busy() or not self.patch or not self.engine or self._draft_dirty or self._applied:
             return
         self.review = None
         self.ack.setChecked(False)
         self._flag_repos(False)
-        patch, engine, repos = self.patch, self.engine, self._saved_repos()
+        patch, engine, repos = self.patch, self.engine, self.host.saved_repos()
         if not repos:
+            self._needs_target = True
             self._status(
                 "Add your repository once with Add. Later patches are matched against your saved repositories automatically.",
                 "warn",
@@ -966,6 +1024,7 @@ class MainWindow(QMainWindow):
                 ],
                 self.repos.currentData() or "",
             )
+            self._needs_target = len(matches) != 1
             if len(matches) == 1:
                 self.check()
             elif len(matches) > 1:
@@ -983,17 +1042,33 @@ class MainWindow(QMainWindow):
                         "warn",
                     )
                 else:
+                    waiting = self.host.earlier_open_patch(self)
                     self._status(
-                        "No saved repository fits this patch. Pick the right one or add it. The Log tab has details.",
+                        (
+                            f"No saved repository fits yet. It probably needs {waiting} first "
+                            "and is checked again after each apply."
+                        )
+                        if waiting
+                        else "No saved repository fits this patch. Pick the right one or add it. The Log tab has details.",
                         "warn",
                     )
                 self.tabs.setCurrentIndex(TAB_LOG)
 
+        def failed(error):
+            self._needs_target = True
+            self._status(str(error).splitlines()[0], "error")
+
         noun = "repository" if len(repos) == 1 else "repositories"
-        self._run(f"Scanning {len(repos)} saved {noun}…", lambda: engine.detect(repos, patch), done)
+        self._run(
+            f"Scanning {len(repos)} saved {noun}…",
+            lambda: engine.detect(repos, patch),
+            done,
+            failed,
+            kind="scan",
+        )
 
     def add_repo(self):
-        if self._job:
+        if self.busy() or self._applied:
             return
         folder = QFileDialog.getExistingDirectory(self, "Add repository")
         if not folder:
@@ -1001,11 +1076,13 @@ class MainWindow(QMainWindow):
         if not self.engine:
             self._status("Git was not found. Set its location in Settings first.", "warn")
             return
+        engine = self.engine
 
         def done(repo):
-            if not self._save(lambda: self.store.remember(repo.root)):
+            if not self.host.save(lambda: self.store.remember(repo.root)):
                 return
             self._refresh_repos(repo.root, self._candidates)
+            self.host.repos_changed(self)
             if self._draft_dirty:
                 self._status(
                     "Repository selected. Check the edited draft, or discard edits and run Check again.",
@@ -1016,12 +1093,19 @@ class MainWindow(QMainWindow):
             else:
                 self._status(f"Saved {repo.root}", "ok")
 
-        self._run("Checking repository…", lambda: self.engine.repo_state(Path(folder)), done)
+        self._run(
+            "Checking repository…",
+            lambda: engine.repo_state(Path(folder)),
+            done,
+            kind="read",
+            root=folder,
+        )
 
     def _repo_changed(self, *_):
         self.scan_strip.set_selected(self.repos.currentData() or "")
+        self.commit_panel.set_target(self._target_name())
         self._flag_repos(False)
-        if self._job:
+        if self.busy():
             return
         self._invalidate_review("Repository changed. A new check and review are required.")
         if self._draft_dirty:
@@ -1033,7 +1117,7 @@ class MainWindow(QMainWindow):
             self.check()
 
     def check(self):
-        if self._job or not self.engine or not self.patch or self._draft_dirty:
+        if self.busy() or not self.engine or not self.patch or self._draft_dirty or self._applied:
             return
         path = self.repos.currentData()
         if not path:
@@ -1043,54 +1127,16 @@ class MainWindow(QMainWindow):
         self._render_generation += 1
         self._reset_review_progress()
         self._render_cache.clear()
-        self._applied = False
         self.ack.setChecked(False)
         patch, engine, root = self.patch, self.engine, Path(path)
         self.diff.clear("Building the preview for the selected repository…")
         self.diagnostics.setPlainText(
-            f"Patch: {self.patch_path or patch.name}\nSHA-256: {patch.digest}\n"
+            f"Patch: {self.source.location}\nSHA-256: {patch.digest}\n"
             f"Selected repository: {root}\nBuilding patch preview…"
         )
 
         def done(review):
-            self.review = review
-            saved = self._save(lambda: self.store.remember(review.repo.root))
-            # a legacy history entry may name a subfolder; bind the selector to Git's root
-            with QSignalBlocker(self.repos):
-                index = self.repos.currentIndex()
-                self.repos.setItemData(index, str(review.repo.root))
-                self.repos.setItemText(index, str(review.repo.root))
-                self.repos.setItemData(index, "ready", ROLE_STATUS)
-                self.repos.setItemData(index, review.repo.branch_label, ROLE_BRANCH)
-                self.repos.setItemData(
-                    index, review.diagnostics or "Check passed", Qt.ItemDataRole.ToolTipRole
-                )
-            self.repos.update()
-            self.scan_strip.set_selected(str(review.repo.root))
-            self.diagnostics.appendPlainText(
-                f"Repository: {review.repo.root}\nBranch: {review.repo.branch_label}\n"
-                f"{review.diagnostics or 'Forward check passed and the reverse check did not apply.'}"
-            )
-            name = review.repo.root.name or str(review.repo.root)
-            count = len(review.patch.files)
-            files = "file" if count == 1 else "files"
-            self._status(
-                f"Fits {name} on {review.repo.branch_label}. Review {count} {files}, then apply. F8 walks through every change."
-                + (" Git reported warnings, see Log." if review.diagnostics else ""),
-                "warn" if review.diagnostics or not saved else "ok",
-            )
-            if not saved:
-                self._status(
-                    "Check passed, but repository history could not be saved. See Log.",
-                    "warn",
-                )
-            self.tabs.setCurrentIndex(TAB_COMPARE)
-            first = self._visible_rows()[0] if self._visible_rows() else 0
-            item = self.files.topLevelItem(first)
-            if self.files.currentItem() == item:
-                self._file_changed(item, None)
-            else:
-                self.files.setCurrentItem(item)
+            self._accept_review(review)
 
         def failed(error):
             self._show_file_header(None, "Preview could not be built")
@@ -1108,90 +1154,139 @@ class MainWindow(QMainWindow):
             lambda: engine.review(root, patch),
             done,
             failed,
+            kind="read",
+            root=root,
         )
 
-    def _can_replace(self):
-        if self._job:
-            return False
-        if self._draft_dirty:
-            return (
-                QMessageBox.question(
-                    self,
-                    "Discard patch edits?",
-                    "The patch draft has unchecked edits. Discard them?",
-                    QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
-                    QMessageBox.StandardButton.Cancel,
-                )
-                == QMessageBox.StandardButton.Discard
+    def _accept_review(self, review, keep_progress: bool = False):
+        self.review = review
+        self._needs_target = False
+        saved = self.host.save(lambda: self.store.remember(review.repo.root))
+        # a legacy history entry may name a subfolder; bind the selector to Git's root
+        with QSignalBlocker(self.repos):
+            index = self.repos.currentIndex()
+            self.repos.setItemData(index, str(review.repo.root))
+            self.repos.setItemText(index, str(review.repo.root))
+            self.repos.setItemData(index, "ready", ROLE_STATUS)
+            self.repos.setItemData(index, review.repo.branch_label, ROLE_BRANCH)
+            self.repos.setItemData(
+                index, review.diagnostics or "Check passed", Qt.ItemDataRole.ToolTipRole
             )
-        return True
-
-    def open_dialog(self):
-        if self._job:
+        self.repos.update()
+        self.scan_strip.set_selected(str(review.repo.root))
+        self.commit_panel.set_target(self._target_name(), review.repo.branch_label)
+        if keep_progress:
             return
-        start = str(self.patch_path.parent) if self.patch_path else ""
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Open patch", start, "Patches (*.patch *.diff *.mpatch);;All files (*)"
+        self.diagnostics.appendPlainText(
+            f"Repository: {review.repo.root}\nBranch: {review.repo.branch_label}\n"
+            f"{review.diagnostics or 'Forward check passed and the reverse check did not apply.'}"
         )
-        if path:
-            self.open_path(path)
-
-    def open_path(self, path):
-        if self._job:
-            self.enqueue(path)
-            return
-        if not self._can_replace():
-            return
-        self._run("Reading patch…", lambda: read_patch(Path(path)), self._opened)
-
-    def _queued(self, path) -> bool:
-        key = path_key(path)
-        current = self.patch_path and path_key(self.patch_path) == key and not self._applied
-        return bool(current) or any(path_key(p) == key for p in self._queue)
-
-    def enqueue(self, path):
-        if self._queued(path):
-            self._status(f"{Path(path).name} is already open or queued.")
-            return
-        idle = not self._job and QApplication.activeModalWidget() is None
-        if idle and (not self.patch or (self._applied and not self._draft_dirty)):
-            self.open_path(path)
-        elif len(self._queue) < QUEUE_LIMIT:
-            self._queue.append(path)
-            self._queue = deque(sorted(self._queue, key=natural_key))
-            self._controls()
+        if review.dirty:
+            self.diagnostics.appendPlainText(
+                "Files with uncommitted changes before the patch: " + ", ".join(review.dirty)
+            )
+        name = review.repo.root.name or str(review.repo.root)
+        count = len(review.patch.files)
+        files = "file" if count == 1 else "files"
+        self._status(
+            f"Fits {name} on {review.repo.branch_label}. Review {count} {files}, then apply. F8 walks through every change."
+            + (" Git reported warnings, see Log." if review.diagnostics else ""),
+            "warn" if review.diagnostics or not saved else "ok",
+        )
+        if not saved:
+            self._status(
+                "Check passed, but repository history could not be saved. See Log.",
+                "warn",
+            )
+        self.tabs.setCurrentIndex(TAB_COMPARE)
+        rows = self._visible_rows()
+        item = self.files.topLevelItem(rows[0] if rows else 0)
+        if self.files.currentItem() == item:
+            self._file_changed(item, None)
         else:
-            self._status("The patch queue is full. Open the additional patch manually.", "warn")
+            self.files.setCurrentItem(item)
 
-    def _open_next(self):
-        if self._queue and self._can_replace():
-            path = self._queue.popleft()
-            # retain the active draft until the replacement has actually loaded
-            self._run("Reading patch…", lambda: read_patch(Path(path)), self._opened)
-            self._controls()
+    def revalidate(self):
+        """Check again after another patch wrote to the repository, keeping review marks
+        when the result is byte for byte the same."""
+        if self._applied or self._draft_dirty or not self.patch or not self.engine:
+            return
+        if self.busy():
+            self._revalidate_wanted = True
+            return
+        if not self.review:
+            if self._needs_target:
+                self.detect()
+            return
+        review, engine, root = self.review, self.engine, self.review.repo.root
 
-    def _opened(self, result):
-        patch, notes, path = result
-        self.patch_path = path
-        self.notes = notes
-        self.notes_view.show_notes(notes)
-        self._loaded(patch)
+        def done(fresh):
+            same = (
+                fresh.before == review.before
+                and fresh.after == review.after
+                and fresh.attribute_digest == review.attribute_digest
+            )
+            if same and self.review is review:
+                acknowledged = self.ack.isChecked()
+                self._accept_review(fresh, keep_progress=True)
+                with QSignalBlocker(self.ack):
+                    self.ack.setChecked(acknowledged)
+                if self._active_render is not None or not self.diff.rendered.left:
+                    item = self.files.currentItem()
+                    if item is not None:
+                        self._render_generation += 1
+                        self._file_changed(item)
+                self._status(
+                    f"Still fits {root.name} after the other change. Your review marks are kept.",
+                    "ok",
+                )
+                return
+            self._render_generation += 1
+            self._render_cache.clear()
+            self._reset_review_progress()
+            self.ack.setChecked(False)
+            self._accept_review(fresh)
+            self._status(
+                "Another patch changed these files. The preview was rebuilt, review it again.",
+                "warn",
+            )
 
-    def _loaded(self, patch):
+        def failed(error):
+            self._invalidate_review("This patch no longer fits. See Log.")
+            self._show_file_header(None, "Preview could not be built")
+            self._needs_target = True
+            self._status(
+                "After the other change this patch no longer fits: " + str(error).splitlines()[0],
+                "warn",
+            )
+
+        self._run(
+            f"Checking again after a change in {root.name}…",
+            lambda: engine.review(root, review.patch),
+            done,
+            failed,
+            kind="read",
+            root=root,
+        )
+
+    # patch loading
+
+    def _loaded(self, patch, scan: bool = True):
         self.patch = patch
         self.review = None
         self._render_generation += 1
         self._current = -1
         self._applied = False
+        self._stage = "review"
         self._draft_dirty = False
         self._render_cache.clear()
         self._reset_review_progress()
         self.ack.setChecked(False)
-        self.stack.setCurrentIndex(1)
         self.patch_label.setText(patch.name)
-        self.patch_label.setToolTip(f"{self.patch_path or patch.name}\nSHA-256 {patch.digest}")
-        self.patch_icon.setPixmap(icons.pixmap("patch", "signal", 18, self.devicePixelRatioF()))
-        self.setWindowTitle(f"{patch.name} - Patch to Repo")
+        self.patch_label.setToolTip(f"{self.source.location}\nSHA-256 {patch.digest}")
+        origin = self.source.archive.name if self.source.archive else ""
+        self.origin.setText(f"from {origin}" if origin else "")
+        self.origin.setToolTip(self.source.location)
         binary_count = sum(f.binary for f in patch.files)
         files = "file" if len(patch.files) == 1 else "files"
         summary = f"{len(patch.files)} {files}"
@@ -1235,20 +1330,40 @@ class MainWindow(QMainWindow):
                         1, f"Patch: {change.removed:,} lines removed, {change.added:,} lines added"
                     )
                 self.files.addTopLevelItem(item)
+        self._show_commit_files()
         self._load_source()
         self.diagnostics.appendPlainText(
-            f"\nPatch: {self.patch_path or patch.name}\nSHA-256: {patch.digest}"
+            f"\nPatch: {self.source.location}\nSHA-256: {patch.digest}"
         )
         for warning in self.notes.warnings if self.notes else ():
             self.diagnostics.appendPlainText(warning)
         self.diff.clear("A repository check is required for the real before/after preview.")
         self._show_file_header(None, "Select a repository to build the preview")
-        if self.engine:
+        self._refresh_repos(self.repos.currentData(), self._candidates)
+        if not scan:
+            pass
+        elif self.engine:
             self.detect()
-        else:
+        elif self.host.git_missing():
             self._status("Patch loaded. Git was not found. Set its location in Settings.", "warn")
             self.tabs.setCurrentIndex(TAB_SOURCE)
+        else:
+            self._status("Looking for Git…", "busy")
         self._controls()
+
+    def _show_commit_files(self, plan: CommitPlan | None = None):
+        if not self.patch:
+            return
+        rows = [(change.kind, change.path) for change in self.patch.files]
+        marks = {}
+        if plan:
+            for path in plan.dirty:
+                marks[path] = "had local edits"
+            for path in plan.edited:
+                marks[path] = "changed after apply"
+            for path in plan.ignored:
+                marks[path] = "ignored, not committed"
+        self.commit_panel.show_files(rows, marks)
 
     def _load_source(self):
         self._source_loading = True
@@ -1265,13 +1380,13 @@ class MainWindow(QMainWindow):
             visible = display_text(preview)
             escaped = visible != preview
             limited = len(raw) > 2 * 1024 * 1024 or len(visible) > 2 * 1024 * 1024
-            self.source.setPlainText(visible[: 2 * 1024 * 1024])
+            self.source_view.setPlainText(visible[: 2 * 1024 * 1024])
             self._draft_editable = (
                 self._draft_editable
                 and not escaped
-                and self.source.toPlainText().encode("utf-8") == raw
+                and self.source_view.toPlainText().encode("utf-8") == raw
             )
-            self.source.setReadOnly(True)
+            self.source_view.setReadOnly(True)
             self.source_note.setText(
                 "Preview truncated at 2 MiB. Save a copy to inspect every byte."
                 if limited
@@ -1283,6 +1398,8 @@ class MainWindow(QMainWindow):
             )
         finally:
             self._source_loading = False
+
+    # review navigation
 
     def _visible_rows(self) -> list[int]:
         return [
@@ -1323,6 +1440,7 @@ class MainWindow(QMainWindow):
                     f"All {total} files reviewed. Confirm with Alt+R, then apply with Ctrl+Enter.",
                     "ok",
                 )
+        self.changed.emit()
 
     def _toggle_mark(self):
         if self.review and self._current >= 0:
@@ -1395,10 +1513,11 @@ class MainWindow(QMainWindow):
             if generation != self._render_generation or self.review is not review:
                 return
             if job.error is not None:
-                logging.getLogger(__name__).error("Render: %s\n%s", job.error, job.trace)
+                logging.getLogger("patch2repo").error("Render: %s\n%s", job.error, job.trace)
                 self.diagnostics.appendPlainText(str(job.error))
-                self.review = None
-                self.ack.setChecked(False)
+                if not self._applied:
+                    self.review = None
+                    self.ack.setChecked(False)
                 self.diff.clear("Comparison unavailable. See Log and run Check again.")
                 self._status(str(job.error).splitlines()[0], "error")
                 self._controls()
@@ -1469,25 +1588,38 @@ class MainWindow(QMainWindow):
         else:
             position = 0 if direction > 0 else len(rows) - 1
         wrapped = position < 0 or position >= len(rows)
+        if wrapped and direction > 0 and self.host.continue_review(self):
+            return False
         self._select_file(rows[position % len(rows)], start)
         return wrapped
 
     def _step_change(self, direction: int):
-        if self._job or not self.review or not self.patch:
+        if self.busy() or not self.review or not self.patch or self._editing is not None:
             return
         if self._active_render is not None:
             return
         rows = self._visible_rows()
         if self.diff.rendered.changes and (not self.diff.at_edge(direction) or len(rows) <= 1):
+            if self.diff.at_edge(direction) and direction > 0 and self.host.continue_review(self):
+                return
             self.diff.navigate(direction)
             return
         if len(rows) <= 1:
+            if direction > 0:
+                self.host.continue_review(self)
             return
         wrapped = self._step_file(direction, "first" if direction > 0 else "last")
         if wrapped:
             self._status(
                 "Wrapped to the first file." if direction > 0 else "Wrapped to the last file."
             )
+
+    def start_review(self):
+        """Continue here after the previous patch: first unreviewed file, first change."""
+        rows = [i for i in self._visible_rows() if i not in self._reviewed] or self._visible_rows()
+        if rows:
+            self._select_file(rows[0])
+        self.diff.setFocus()
 
     def _encoding_changed(self, *_):
         item = self.files.currentItem()
@@ -1507,11 +1639,14 @@ class MainWindow(QMainWindow):
             self._select_file(rows[0])
             self.files.setFocus()
 
-    def _focus_filter(self):
+    def set_page(self, index: int):
+        self.tabs.setCurrentIndex(index)
+
+    def focus_filter(self):
         self.file_filter.setFocus()
         self.file_filter.selectAll()
 
-    def _focus_find(self):
+    def focus_find(self):
         self.tabs.setCurrentIndex(TAB_COMPARE)
         self.find_text.setFocus()
         self.find_text.selectAll()
@@ -1523,13 +1658,17 @@ class MainWindow(QMainWindow):
         self.find_text.style().unpolish(self.find_text)
         self.find_text.style().polish(self.find_text)
 
-    def _set_whitespace(self, visible: bool, save: bool = True):
+    def show_whitespace(self, visible: bool):
         with QSignalBlocker(self.whitespace_button):
             self.whitespace_button.setChecked(visible)
         for editor in self.diff.editors():
             editor.show_whitespace(visible)
-        if save:
-            self._save(lambda: self.store.set("show_whitespace", visible))
+
+    def set_code_font(self, size: int, family: str):
+        for editor in self.diff.editors():
+            editor.set_code_font(size, family)
+
+    # files
 
     def _current_file(self) -> tuple[Path, int] | None:
         if not self.patch or self._current < 0:
@@ -1555,12 +1694,13 @@ class MainWindow(QMainWindow):
                 "warn",
             )
             return
+        preset = self.store.get("editor", "auto")
         try:
             editor = resolve_editor(
-                self.store.get("editor", "auto"), self.store.get("editor_command", "")
+                preset, self.store.get("editor_command", ""), self.store.get("editor_paths", {})
             )
             if editor is None:
-                self._status("No editor was found. Choose one in Settings.", "warn")
+                self._status(missing_editor_message(preset), "warn")
                 return
             open_in_editor(editor, path, line)
             self._status(f"Opened {path.name} in {editor.label}.")
@@ -1602,16 +1742,23 @@ class MainWindow(QMainWindow):
         menu.addAction(icons.icon("copy"), "Copy path", self._copy_path)
         menu.exec(self.files.viewport().mapToGlobal(point))
 
+    def _open_repo(self):
+        path = self.repos.currentData()
+        if path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    # drafts
+
     def _edit_draft(self):
-        if self._job or not self._draft_editable:
+        if self.busy() or not self._draft_editable or self._applied:
             return
         self._source_editing = True
-        self.source.setReadOnly(False)
-        self.source.setFocus()
+        self.source_view.setReadOnly(False)
+        self.source_view.setFocus()
         self._controls()
 
     def _source_changed(self):
-        if self._source_loading or self.source.isReadOnly():
+        if self._source_loading or self.source_view.isReadOnly():
             return
         self._draft_dirty = True
         self.ack.setChecked(False)
@@ -1619,14 +1766,16 @@ class MainWindow(QMainWindow):
         self._controls()
 
     def _use_draft(self):
-        if self._job or not self._draft_dirty:
+        if self.busy() or not self._draft_dirty:
             return
-        raw = self.source.toPlainText().encode("utf-8")
+        raw = self.source_view.toPlainText().encode("utf-8")
         name = self.patch.name
-        self._run("Validating edited patch…", lambda: Patch.parse(raw, name), self._loaded)
+        self._run(
+            "Validating edited patch…", lambda: Patch.parse(raw, name), self._loaded, kind="local"
+        )
 
     def _discard_draft(self):
-        if self._job or not self.patch:
+        if self.busy() or not self.patch:
             return
         self._draft_dirty = False
         self._load_source()
@@ -1635,15 +1784,43 @@ class MainWindow(QMainWindow):
             self._status("Draft edits discarded. Run Check again for the selected repository.")
         self._controls()
 
+    def can_close(self) -> bool:
+        if self._job is not None:
+            return False
+        if self._editing is not None and self.result_editor.document().isModified():
+            return (
+                QMessageBox.question(
+                    self,
+                    "Discard your edit?",
+                    f"Your edit in {self.title()} is not saved into the patch yet. Discard it?",
+                    QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                == QMessageBox.StandardButton.Discard
+            )
+        if self._draft_dirty:
+            return (
+                QMessageBox.question(
+                    self,
+                    "Discard patch edits?",
+                    f"The draft of {self.title()} has unchecked edits. Discard them?",
+                    QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                == QMessageBox.StandardButton.Discard
+            )
+        return True
+
     def _save_copy(self):
-        if self._job or not self.patch:
+        if self.busy() or not self.patch:
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Save patch copy", self.patch.name, "Patch (*.patch)"
-        )
+        start = str((self.source.folder or Path.home()) / self.patch.name)
+        path, _ = QFileDialog.getSaveFileName(self, "Save patch copy", start, "Patch (*.patch)")
         if path:
             data = (
-                self.source.toPlainText().encode("utf-8") if self._draft_dirty else self.patch.data
+                self.source_view.toPlainText().encode("utf-8")
+                if self._draft_dirty
+                else self.patch.data
             )
             try:
                 # stage in the same folder so failed writes do not truncate an existing file
@@ -1654,248 +1831,394 @@ class MainWindow(QMainWindow):
             except OSError as exc:
                 QMessageBox.warning(self, "Copy could not be saved", str(exc))
 
+    # editing the result
+
+    def edit_result(self):
+        if (
+            self.busy()
+            or not self.review
+            or self._applied
+            or self._draft_dirty
+            or self._current < 0
+        ):
+            return
+        if self._editing is not None:
+            self.result_editor.setFocus()
+            return
+        index = self._current
+        change = self.patch.files[index]
+        reason = edit_blocker(change)
+        if not reason:
+            try:
+                text = editable(self.review.pair(index)[1].content)
+            except PatchError as exc:
+                reason = str(exc)
+        if reason:
+            self._status(
+                f"{PurePosixPath(change.path).name} cannot be edited here. {reason}", "warn"
+            )
+            return
+        line = self.diff.right.current_line_number() or 1
+        self.result_editor.load(text.text, change.path)
+        if self.result_editor.toPlainText() != text.text:
+            self._status(
+                "This file cannot be shown exactly in the editor, so it cannot be edited here.",
+                "warn",
+            )
+            return
+        self.result_editor.setReadOnly(False)
+        self._editing = (index, text)
+        self.edit_label.setText(
+            f"Editing the result of {change.path}. Ctrl+S saves it into the patch, Esc cancels."
+        )
+        self.tabs.setCurrentIndex(TAB_COMPARE)
+        self.compare_stack.setCurrentIndex(1)
+        self.result_editor.goto(max(0, line - 1))
+        self.result_editor.setFocus()
+        self._status(
+            f"Editing {PurePosixPath(change.path).name}. Your change goes into the patch when you save."
+        )
+        self._controls()
+
+    def cancel_edit(self, ask: bool = True):
+        if self._editing is None or self.busy():
+            return
+        if (
+            ask
+            and self.result_editor.document().isModified()
+            and QMessageBox.question(
+                self,
+                "Discard your edit?",
+                "Leave the editor without saving your change into the patch?",
+                QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            != QMessageBox.StandardButton.Discard
+        ):
+            return
+        self._editing = None
+        self.compare_stack.setCurrentIndex(0)
+        self._status("Edit discarded. The patch is unchanged.")
+        self._controls()
+
+    def save_edit(self):
+        if self._editing is None or self.busy():
+            return
+        index, text = self._editing
+        change = self.patch.files[index]
+        try:
+            data = text.encode(self.result_editor.toPlainText())
+        except PatchError as exc:
+            self._status(str(exc), "error")
+            return
+        review = self.review
+        if data == review.pair(index)[1].content:
+            self._editing = None
+            self.compare_stack.setCurrentIndex(0)
+            self._status("Nothing changed, so the patch stays as it was.")
+            self._controls()
+            return
+        engine, source, path = self.engine, self.source, change.path
+        root = review.repo.root
+        keep = self.store.folder / "patch-edits"
+        reviewed = {self.patch.files[i].path for i in self._reviewed} | {path}
+
+        def work():
+            rebuilt = engine.rebuild(review, index, data)
+            fresh = engine.review(root, rebuilt)
+            result = {s.path: s.content for s in fresh.after}
+            earlier = {s.path: s.content for s in review.after}
+            if result.get(path) != data or any(
+                content != earlier.get(name) for name, content in result.items() if name != path
+            ):
+                raise PatchError(
+                    "The rebuilt patch would not produce exactly your edit. Nothing was saved."
+                )
+            target = save_patch(source, rebuilt.data, {path: data}, keep)
+            return rebuilt, fresh, target
+
+        def done(result):
+            rebuilt, fresh, target = result
+            self.source = dataclasses.replace(source, patch=rebuilt)
+            self._editing = None
+            self.compare_stack.setCurrentIndex(0)
+            self._loaded(rebuilt, scan=False)
+            self._accept_review(fresh)
+            for i, item in enumerate(rebuilt.files):
+                if item.path in reviewed:
+                    self._set_reviewed(i, True)
+            row = next((i for i, item in enumerate(rebuilt.files) if item.path == path), 0)
+            self._select_file(row)
+            self.diagnostics.appendPlainText(f"Saved an edit of {path} into {target}")
+            self._status(
+                f"Saved your edit of {PurePosixPath(path).name} into {target.name}. "
+                "Confirm the review again before applying.",
+                "ok",
+            )
+
+        def failed(error):
+            self._status(str(error).splitlines()[0], "error")
+
+        self._run(
+            "Rebuilding the patch with your edit and checking it…",
+            work,
+            done,
+            failed,
+            kind="read",
+            root=root,
+        )
+
+    # apply, commit, push
+
+    def _message_changed(self):
+        self._controls()
+
     def _copy_commit(self) -> bool:
-        if self.notes and self.notes.commit:
-            QApplication.clipboard().setText(self.notes.commit)
-            self._status(f"Commit message copied: {self.notes.subject}", "ok")
+        text = self.commit_panel.message().strip()
+        if text:
+            QApplication.clipboard().setText(text)
+            self._status(f"Commit message copied: {text.splitlines()[0]}", "ok")
             return True
         return False
 
-    def _set_close_after_apply(self, checked):
-        if not self._save(lambda: self.store.set("close_after_apply", checked)):
-            with QSignalBlocker(self.close_after_apply):
-                self.close_after_apply.setChecked(not checked)
-
-    def _close_after_success(self):
-        if not self._applied or not self.close_after_apply.isChecked():
+    def primary(self):
+        """Ctrl+Enter: the next step for this patch."""
+        if self.busy():
             return
-        if self._queue:
-            self._status(
-                "Patch applied and verified. More patches are queued, so the window stays open.",
-                "ok",
-            )
-        elif not self._job and not self._draft_dirty:
-            self.close()
+        if not self._applied:
+            self.apply()
+        elif self._stage == "applied":
+            self.commit()
+        elif self.can_push():
+            self.push()
 
-    def apply(self):
-        if (
-            self._job
-            or not self.review
-            or not self.ack.isChecked()
-            or self._draft_dirty
-            or self._applied
-        ):
-            return
+    def apply(self, chain: bool | None = None):
+        if self._editing is not None:
+            return False
+        if self.busy() or not self.review or not self.ack.isChecked() or self._draft_dirty:
+            return False
+        if self._applied:
+            return False
         if not self._review_target_matches():
             self._invalidate_review("The selected repository differs from this review.")
             self._status("Repository changed. Run Check again before applying.", "warn")
-            return
+            return False
         review, engine = self.review, self.engine
         self.review = None
         self.ack.setChecked(False)
+        self._chain = self.host.option("commit_after_apply") if chain is None else chain
+        self._wrote = str(review.repo.root)
 
-        def done(result: Applied):
+        def work():
+            applied = engine.apply(review)
+            try:
+                plan = engine.commit_plan(review) if applied.verified else None
+            except Exception as exc:
+                logging.getLogger("patch2repo").warning("Commit plan after apply: %s", exc)
+                plan = None
+            return applied, plan
+
+        def done(result: tuple[Applied, CommitPlan | None]):
+            applied, plan = result
             self.review = review
-            self._last_backup = result.backup
+            self._last_backup = applied.backup
             self._applied = True
+            self._stage = "applied"
+            self._plan = plan
+            self._show_commit_files(plan)
+            if plan:
+                self.commit_panel.set_target(self._target_name(), plan.branch, plan.upstream)
+                self.commit_panel.show_problem(
+                    plan.problem or "\n".join(plan.warnings), "error" if plan.problem else "warn"
+                )
             self.diagnostics.appendPlainText(
-                f"\n{result.diagnostics}\nRecovery bundle: {result.backup}"
+                f"\n{applied.diagnostics}\nRecovery bundle: {applied.backup}"
             )
-            if not result.verified:
+            if not applied.verified:
                 self._status(
                     "Git reported success, but the result differs from the preview. Check the Log and the recovery copy.",
                     "warn",
                 )
+                self._chain_end(False)
                 return
             count = len(review.patch.files)
             files = "file" if count == 1 else "files"
-            message = f"Applied and verified: {count} {files} in {review.repo.root.name}. Nothing was staged or committed."
-            if (
-                self.notes
-                and self.notes.commit
-                and self.store.get("copy_commit_on_apply", True) is True
-            ):
-                QApplication.clipboard().setText(self.notes.commit)
+            message = f"Applied and verified: {count} {files} in {review.repo.root.name}."
+            text = self.commit_panel.message().strip()
+            if text and self.store.get("copy_commit_on_apply", True) is True:
+                QApplication.clipboard().setText(text)
                 message += " Commit message copied."
-            if self._queue:
-                message += f" Next queued: {Path(self._queue[0]).name} ({KEYS['open_next']})."
-            self._status(message, "ok")
-            if self.close_after_apply.isChecked():
-                QTimer.singleShot(0, self._close_after_success)
+            if self._chain:
+                self._status(message, "ok")
+                self.commit(chained=True)
+                return
+            message += " Commit it here with Ctrl+Enter, or with your usual Git client."
+            self._status(self._with_todo(message), "ok")
+            self._chain_end(True)
 
-        self._run(
-            "Rechecking, saving recovery copies and applying…", lambda: engine.apply(review), done
+        def failed(error):
+            self._status(str(error).splitlines()[0], "error")
+            self._chain_end(False)
+
+        return self._run(
+            "Rechecking, saving recovery copies and applying…",
+            work,
+            done,
+            failed,
+            kind="write",
+            root=review.repo.root,
         )
 
-    def _open_repo(self):
-        path = self.repos.currentData()
-        if path:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+    def _with_todo(self, message: str) -> str:
+        """Remind about required to-do items from the report, such as a database script."""
+        if not self.notes or not self.notes.required:
+            return message
+        first = next(item.text for item in self.notes.todo if item.level == "required")
+        more = self.notes.required - 1
+        end = "" if message.rstrip().endswith((".", "!", "?")) else "."
+        return f"{message.rstrip()}{end} To do: {first}" + (
+            f" (+{more} more in Notes)" if more else ""
+        )
 
-    def _open_backups(self):
-        folder = self.store.folder / "backups"
-        if folder.is_dir():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
-        else:
-            QMessageBox.information(
-                self,
-                "Recovery copies",
-                "A recovery ZIP is saved here before each apply. Nothing has been applied yet.",
+    def commit(self, chained: bool = False):
+        if not chained:
+            self._chain = False
+        if not self.can_commit():
+            if chained:
+                self._chain_end(False)
+            return False
+        try:
+            text = commit_message(self.commit_panel.message())
+        except CommitError as exc:
+            self.tabs.setCurrentIndex(TAB_COMMIT)
+            self.commit_panel.editor.setFocus()
+            self._status(f"{exc} The patch is applied. Committing is the next step.", "warn")
+            self._chain_end(False)
+            return False
+        review, engine, root = self.review, self.engine, self.review.repo.root
+
+        def planned(plan: CommitPlan):
+            self._plan = plan
+            self._show_commit_files(plan)
+            self.commit_panel.set_target(self._target_name(), plan.branch, plan.upstream)
+            if plan.problem:
+                self.commit_panel.show_problem(plan.problem, "error")
+                self.tabs.setCurrentIndex(TAB_COMMIT)
+                self._status(plan.problem, "error")
+                self._chain_end(False)
+                return
+            if plan.empty:
+                self.commit_panel.show_problem(
+                    "Nothing to commit. These files already match the last commit, "
+                    "so they were probably committed somewhere else.",
+                    "warn",
+                )
+                self._stage = "committed"
+                self._status(
+                    "Nothing to commit. These files already match the last commit.", "warn"
+                )
+                self._chain_end(False)
+                return
+            self.commit_panel.show_problem("\n".join(plan.warnings), "warn")
+            if plan.warnings and not self._confirm_commit(plan):
+                self._status("Commit cancelled. The patch stays applied.", "info")
+                self._chain_end(False)
+                return
+            self._run(
+                f"Committing {len(plan.paths)} files to {plan.branch}…",
+                lambda: engine.commit(review, text, plan),
+                committed,
+                failed,
+                kind="write",
+                root=root,
             )
 
-    def integration_state(self) -> tuple[str, str]:
-        return menu_state()
+        def committed(result: Committed):
+            self._commit = result
+            self._stage = "committed"
+            self._wrote = str(root)
+            self.diagnostics.appendPlainText(f"\n{result.output}")
+            note = "" if result.clean else " A commit hook changed some files afterwards, see Log."
+            self.commit_panel.show_result(f"Committed {result.short} on {result.branch}.")
+            self.commit_panel.show_problem("")
+            self._status(
+                self._with_todo(
+                    f"Committed {result.short} on {result.branch}: {result.subject}{note}"
+                ),
+                "ok" if result.clean else "warn",
+            )
+            if self.host.option("push_after_commit"):
+                self.push(chained=True)
+                return
+            self._chain_end(True)
 
-    def settings(self):
-        if self._job:
-            return
-        from .dialogs import SettingsDialog
+        def failed(error):
+            self.commit_panel.show_problem(str(error), "error")
+            self.tabs.setCurrentIndex(TAB_COMMIT)
+            self._status(str(error).splitlines()[0], "error")
+            self._chain_end(False)
 
-        dialog = SettingsDialog(self)
-        accepted = dialog.exec() == QDialog.DialogCode.Accepted
-        values = dialog.values()
-        dialog.deleteLater()
-        if not accepted:
-            return
+        return self._run(
+            "Checking what will be committed…",
+            lambda: engine.commit_plan(review),
+            planned,
+            failed,
+            kind="read",
+            root=root,
+        )
 
-        def save_settings():
-            from .desktop import resolve_editor as check_editor
+    def _confirm_commit(self, plan: CommitPlan) -> bool:
+        answer = QMessageBox.question(
+            self,
+            "Commit anyway?",
+            f"{self.title()} → {plan.branch}\n\n" + "\n\n".join(plan.warnings),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
-            if values["editor"] == "custom":
-                check_editor("custom", values["editor_command"])
-            git = Git(values["git"])
-            version = git.run(None, "--version").stdout.decode("utf-8", "replace").strip()
-            stored = {**values, "git": git.executable}
-            self.store.set_many(stored)
-            return git, version
-
-        def done(result):
-            git, self.git_version = result
-            self.engine = Engine(git, self.store.folder)
-            family = code_family(values["code_font"])
-            for editor in self.diff.editors():
-                editor.set_code_font(values["font_size"], family)
-            self._invalidate_review("Settings changed. Run Check again before applying.")
-            self._show_file_header(None, "Run Check again to rebuild the preview")
-            self._status("Settings saved. Run Check again before applying.")
-            self._update_empty_state()
-
-        self._run("Validating and saving settings…", save_settings, done)
-
-    def _forget_repos(self, paths) -> bool:
-        def forget():
-            for path in paths:
-                self.store.forget(path)
-
-        if not self._save(forget):
+    def push(self, chained: bool = False):
+        if self.busy() or self._commit is None:
+            if chained:
+                self._chain_end(False)
             return False
-        current = self.repos.currentData()
-        if current and any(path_key(p) == path_key(current) for p in paths):
-            self.review = None
-            self.ack.setChecked(False)
-            current = None
-        self._candidates = tuple(
-            c for c in self._candidates if not any(path_key(p) == path_key(c.root) for p in paths)
+        engine, root = self.engine, Path(self.repos.currentData() or self.review.repo.root)
+
+        def pushed(result: Pushed):
+            self._pushed = result
+            self._push_failed = False
+            self._stage = "pushed"
+            self.diagnostics.appendPlainText(f"\n{result.output}")
+            self.commit_panel.show_result(
+                f"Committed {self._commit.short} on {result.branch} and pushed to {result.upstream}."
+            )
+            self._status(f"Pushed {result.branch} to {result.upstream}.", "ok")
+            self._chain_end(True)
+
+        def failed(error):
+            self._push_failed = True
+            self.commit_panel.show_problem(str(error), "error")
+            self._status(str(error).splitlines()[0] + " Press Ctrl+Enter to try again.", "error")
+            self._chain_end(False)
+
+        return self._run(
+            f"Pushing {self._commit.branch}…",
+            lambda: engine.push(root),
+            pushed,
+            failed,
+            kind="write",
+            root=root,
         )
-        self._refresh_repos(current, self._candidates)
-        self.scan_strip.set_results(
-            [
-                c
-                for c in self.scan_strip.cells
-                if not any(path_key(p) == path_key(c[0]) for p in paths)
-            ],
-            current or "",
-        )
-        noun = "repository" if len(paths) == 1 else "repositories"
-        self._status(
-            f"Removed {len(paths)} {noun} from the saved list. Their folders are untouched."
-        )
+
+    def _chain_end(self, success: bool):
+        self._chain = False
+        wrote, self._wrote = self._wrote, ""
         self._controls()
-        return True
+        if wrote:
+            self.repository_written.emit(wrote)
+        self.chain_finished.emit(success)
 
-    def _integration(self, install, dialog):
-        dialog.reject()
-
-        def done(warnings):
-            if install:
-                message = "Explorer menu installed. Right-click a patch and choose Review and apply patch."
-                if warnings:
-                    message += " " + " ".join(warnings)
-                self._status(message, "warn" if warnings else "ok")
-            else:
-                self._status(
-                    "Explorer menu removed. Saved repositories and recovery copies are kept.", "ok"
-                )
-
-        def work():
-            if install:
-                result = install_menu(self.store.folder)
-                prune_installations(self.store.folder, {result.target})
-                return result.warnings
-            uninstall_menu()
-            return ()
-
-        self._run("Updating Explorer integration…", work, done)
-
-    def shortcut_groups(self):
-        return [
-            (
-                "Review",
-                [
-                    (
-                        f"{KEYS['next_change']} / {KEYS['prev_change']}",
-                        "Next or previous change, across files",
-                    ),
-                    (f"{KEYS['next_file']} / {KEYS['prev_file']}", "Next or previous file"),
-                    (KEYS["mark"], "Mark the file reviewed"),
-                    (KEYS["find"], "Find in code"),
-                    (KEYS["goto_file"], "Filter and go to a file"),
-                    (KEYS["whitespace"], "Show spaces and tabs"),
-                    ("Ctrl+1 / Ctrl+4", "Compare, Patch, Notes, Log"),
-                ],
-            ),
-            (
-                "Apply",
-                [
-                    ("Alt+R", "Confirm the review"),
-                    ("Ctrl+Enter", "Apply the reviewed patch"),
-                    (KEYS["copy_commit"], "Copy the commit message"),
-                ],
-            ),
-            (
-                "Patches and repositories",
-                [
-                    (KEYS["open"], "Open a patch"),
-                    (KEYS["open_next"], "Open the next queued patch"),
-                    (KEYS["scan"], "Scan saved repositories"),
-                    (KEYS["check"], "Check again"),
-                    (KEYS["save_copy"], "Save a copy of the patch"),
-                ],
-            ),
-            (
-                "Files",
-                [
-                    (KEYS["editor"], "Open the file in your editor"),
-                    (KEYS["reveal"], "Show the file in Explorer"),
-                    (KEYS["settings"], "Settings"),
-                    (KEYS["help"], "This list"),
-                ],
-            ),
-        ]
-
-    def help(self):
-        from .dialogs import ShortcutsDialog
-
-        dialog = ShortcutsDialog(self, self.shortcut_groups())
-        dialog.exec()
-        dialog.deleteLater()
-
-    def about(self):
-        from .dialogs import AboutDialog
-
-        dialog = AboutDialog(self)
-        dialog.exec()
-        dialog.deleteLater()
+    # events
 
     def eventFilter(self, watched, event):
         if watched is self.files.viewport() and event.type() == QEvent.Type.MouseButtonPress:
@@ -1918,42 +2241,3 @@ class MainWindow(QMainWindow):
                 self.file_filter.clear()
                 return True
         return super().eventFilter(watched, event)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.overlay.setGeometry(self.centralWidget().rect())
-
-    def dragEnterEvent(self, event):
-        urls = event.mimeData().urls()
-        if len(urls) == 1 and urls[0].isLocalFile():
-            event.acceptProposedAction()
-            self.overlay.setGeometry(self.centralWidget().rect())
-            self.overlay.raise_()
-            self.overlay.show()
-
-    def dragLeaveEvent(self, event):
-        self.overlay.hide()
-        super().dragLeaveEvent(event)
-
-    def dropEvent(self, event):
-        self.overlay.hide()
-        urls = event.mimeData().urls()
-        if len(urls) == 1 and urls[0].isLocalFile():
-            self.open_path(urls[0].toLocalFile())
-            event.acceptProposedAction()
-
-    def closeEvent(self, event):
-        if self._job:
-            self._status("Wait for the current operation to finish before closing.", "warn")
-            event.ignore()
-            return
-        if not self._can_replace():
-            event.ignore()
-            return
-        self._render_generation += 1
-        for job in list(self._render_jobs):
-            job.wait()
-        self._save(
-            lambda: self.store.set("geometry", bytes(self.saveGeometry().toBase64()).decode())
-        )
-        event.accept()

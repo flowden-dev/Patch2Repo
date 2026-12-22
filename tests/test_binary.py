@@ -5,8 +5,8 @@ import zlib
 import pytest
 from conftest import run
 
-from patchtorepo.binary import validate_binary
-from patchtorepo.patch import Patch, PatchError
+from patch2repo.binary import validate_binary
+from patch2repo.patch import Patch, PatchError
 
 
 def payload(kind, data, declared=None):

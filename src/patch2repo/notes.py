@@ -66,16 +66,35 @@ def _same_name(value, name: str) -> bool:
     return isinstance(value, str) and Path(value.replace("\\", "/")).name.casefold() == name
 
 
-def parse_report(html: bytes, patch_name: str) -> Notes | None:
-    """Extract the embedded report data; None unless the report describes this patch."""
+def _report_data(html: bytes) -> dict | None:
     match = _SCRIPT.search(html)
     if not match:
         return None
     try:
         data = json.loads(match["data"].decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
-    if not isinstance(data, dict):
+    return data if isinstance(data, dict) else None
+
+
+def report_order(html: bytes) -> list[str]:
+    """Patch names in the order the report says to apply them, lowercased."""
+    data = _report_data(html) or {}
+    order = []
+    for group in ("commits", "repositories"):
+        for entry in data.get(group) or ():
+            value = entry.get("patch") if isinstance(entry, dict) else None
+            if isinstance(value, str):
+                name = Path(value.replace("\\", "/")).name.casefold()
+                if name and name not in order:
+                    order.append(name)
+    return order
+
+
+def parse_report(html: bytes, patch_name: str) -> Notes | None:
+    """Extract the embedded report data; None unless the report describes this patch."""
+    data = _report_data(html)
+    if data is None:
         return None
     name = patch_name.casefold()
     commits = [c for c in data.get("commits") or () if isinstance(c, dict)]
@@ -128,24 +147,39 @@ def parse_email(data: bytes) -> Notes | None:
     return Notes(source="patch header", title=subject, commit=message) if subject else None
 
 
-def load(path: Path | None, data: bytes, patch_name: str) -> Notes | None:
-    """Prefer a matching report in the patch's folder, then the patch's own email header."""
-    warnings = []
-    if path is not None:
-        report = path.parent / REPORT_NAME
-        try:
-            if report.is_file() and report.stat().st_size <= MAX_REPORT_BYTES:
-                notes = parse_report(report.read_bytes(), patch_name)
-                if notes:
-                    if not notes.commit:
-                        email = parse_email(data)
-                        if email:
-                            notes = Notes(**{**notes.__dict__, "commit": email.commit})
-                    return notes
-                warnings.append(f"{REPORT_NAME} in this folder describes a different patch.")
-        except OSError as exc:
-            warnings.append(f"{REPORT_NAME} could not be read: {exc}")
+def from_report(
+    report: bytes | None, data: bytes, patch_name: str, warnings: tuple[str, ...] = ()
+) -> Notes | None:
+    """Prefer a report that names this patch, then the patch's own email header."""
+    found = list(warnings)
+    if report is not None:
+        notes = parse_report(report, patch_name)
+        if notes:
+            if not notes.commit:
+                email = parse_email(data)
+                if email:
+                    notes = Notes(**{**notes.__dict__, "commit": email.commit})
+            return Notes(**{**notes.__dict__, "warnings": tuple(found)}) if found else notes
+        found.append(f"{REPORT_NAME} in this folder describes a different patch.")
     email = parse_email(data)
     if email:
-        return Notes(**{**email.__dict__, "warnings": tuple(warnings)})
-    return Notes(source="", warnings=tuple(warnings)) if warnings else None
+        return Notes(**{**email.__dict__, "warnings": tuple(found)})
+    return Notes(source="", warnings=tuple(found)) if found else None
+
+
+def read_report(folder: Path) -> tuple[bytes | None, str]:
+    report = folder / REPORT_NAME
+    try:
+        if not report.is_file():
+            return None, ""
+        if report.stat().st_size > MAX_REPORT_BYTES:
+            return None, f"{REPORT_NAME} is larger than 4 MiB and was skipped."
+        return report.read_bytes(), ""
+    except OSError as exc:
+        return None, f"{REPORT_NAME} could not be read: {exc}"
+
+
+def load(path: Path | None, data: bytes, patch_name: str) -> Notes | None:
+    """Read the report next to a patch file, then fall back to the patch header."""
+    report, warning = read_report(path.parent) if path is not None else (None, "")
+    return from_report(report, data, patch_name, (warning,) if warning else ())

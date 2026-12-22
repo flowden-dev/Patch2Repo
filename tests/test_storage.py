@@ -1,8 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 
-from patchtorepo.integration import launch_command
-from patchtorepo.storage import Store
-from patchtorepo.util import atomic_write
+from patch2repo.integration import launch_command
+from patch2repo.storage import Store
+from patch2repo.util import atomic_write
 
 
 def test_saved_history_is_unique_and_forget_preserves_repository(tmp_path):
@@ -50,10 +50,10 @@ def test_conflicting_setup_modes_are_rejected_before_any_actions(tmp_path):
     from pathlib import Path
 
     env = os.environ.copy()
-    env["PATCHTOREPO_DATA"] = str(tmp_path / "never-created")
+    env["PATCH2REPO_DATA"] = str(tmp_path / "never-created")
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
     result = subprocess.run(
-        [sys.executable, "-m", "patchtorepo", "--smoke-test", "--install-menu"],
+        [sys.executable, "-m", "patch2repo", "--smoke-test", "--install-menu"],
         env=env,
         capture_output=True,
         timeout=10,
@@ -70,3 +70,42 @@ def test_damaged_preferences_are_set_aside(tmp_path):
     assert store.recovered and store.recovered.read_bytes().startswith(b"this is not")
     store.remember(tmp_path)
     assert store.repos() == [str(tmp_path.resolve())]
+
+
+def test_settings_and_recovery_copies_move_from_the_old_folder(tmp_path, monkeypatch):
+    import patch2repo.storage as storage
+
+    for name in storage.DATA_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    legacy = storage.legacy_directory()
+    old = Store(legacy)
+    old.set("git", "C:/Git/cmd/git.exe")
+    old.remember(tmp_path)
+    (legacy / "backups").mkdir()
+    (legacy / "backups" / "copy.zip").write_bytes(b"zip")
+    store = Store()
+    assert store.folder == storage.data_directory() != legacy
+    assert store.migrated == legacy
+    assert store.get("git") == "C:/Git/cmd/git.exe"
+    assert store.repos() == [str(tmp_path)]
+    assert (store.folder / "backups" / "copy.zip").read_bytes() == b"zip"
+    assert (legacy / "preferences.sqlite3").is_file()
+    again = Store()
+    assert again.migrated is None
+    store.set("git", "new")
+    assert Store().get("git") == "new"
+
+
+def test_data_override_skips_migration(tmp_path, monkeypatch):
+    import patch2repo.storage as storage
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    Store(storage.legacy_directory()).set("git", "old")
+    monkeypatch.setenv("PATCH2REPO_DATA", str(tmp_path / "isolated"))
+    store = Store()
+    assert store.folder == tmp_path / "isolated"
+    assert store.get("git") is None
+    assert store.migrated is None

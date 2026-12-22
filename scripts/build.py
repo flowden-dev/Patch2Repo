@@ -25,21 +25,21 @@ def main():
         "--windowed",
         "--onedir",
         "--name",
-        "PatchToRepo",
+        "Patch2Repo",
         "--paths",
         str(root / "src"),
         "--collect-all",
         "pygments",
         "--collect-data",
-        "patchtorepo",
+        "patch2repo",
         "--add-data",
-        f"{root / 'src/patchtorepo/resources'}{os.pathsep}patchtorepo/resources",
+        f"{root / 'src/patch2repo/resources'}{os.pathsep}patch2repo/resources",
         "--icon",
-        str(root / "src/patchtorepo/resources/app.ico"),
+        str(root / "src/patch2repo/resources/app.ico"),
         str(root / "scripts/entrypoint.py"),
     ]
     subprocess.run(command, cwd=root, check=True)
-    folder = root / "dist/PatchToRepo"
+    folder = root / "dist/Patch2Repo"
     for name in ("LICENSE", "README.md", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(root / name, folder / name)
     shutil.copytree(root / "licenses", folder / "licenses", dirs_exist_ok=True)
@@ -52,13 +52,13 @@ def main():
                     destination = folder / "licenses" / package / file.name
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(source, destination)
-    executable = folder / ("PatchToRepo.exe" if os.name == "nt" else "PatchToRepo")
+    executable = folder / ("Patch2Repo.exe" if os.name == "nt" else "Patch2Repo")
     env = os.environ.copy()
     env["QT_QPA_PLATFORM"] = "offscreen"
     subprocess.run([str(executable), "--smoke-test"], env=env, cwd=folder, check=True, timeout=30)
-    name = f"PatchToRepo-{version}-{platform.system().lower()}-{platform.machine().lower()}"
+    name = f"Patch2Repo-{version}-{platform.system().lower()}-{platform.machine().lower()}"
     archive = Path(
-        shutil.make_archive(str(root / "dist" / name), "zip", root / "dist", "PatchToRepo")
+        shutil.make_archive(str(root / "dist" / name), "zip", root / "dist", "Patch2Repo")
     )
     with archive.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()

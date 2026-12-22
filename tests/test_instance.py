@@ -2,13 +2,12 @@ import os
 import socket
 import subprocess
 import sys
-from collections import deque
 from pathlib import Path
 
 import pytest
 
-from patchtorepo.app import Instance
-from patchtorepo.storage import Store
+from patch2repo.app import Instance
+from patch2repo.storage import Store
 
 
 def test_second_process_hands_patch_to_existing_window(qtbot, tmp_path):
@@ -25,19 +24,18 @@ def test_second_process_hands_patch_to_existing_window(qtbot, tmp_path):
     assert instance.acquire(None)
 
     class Window:
-        _queue = deque()
+        opened = []
 
-        def enqueue(self, path):
-            self._queue.append(path)
+        def can_accept(self):
+            return True
 
-        def showNormal(self):
-            pass
+        def open_paths(self, paths):
+            self.opened.extend(paths)
 
-        def raise_(self):
-            pass
+        raised = 0
 
-        def activateWindow(self):
-            pass
+        def bring_to_front(self):
+            self.raised += 1
 
     window = Window()
     instance.attach(window)
@@ -46,8 +44,8 @@ def test_second_process_hands_patch_to_existing_window(qtbot, tmp_path):
 import sys
 from pathlib import Path
 from PySide6.QtWidgets import QApplication
-from patchtorepo.app import Instance
-from patchtorepo.storage import Store
+from patch2repo.app import Instance
+from patch2repo.storage import Store
 app = QApplication([])
 instance = Instance(Store(Path(sys.argv[1])))
 raise SystemExit(1 if instance.acquire(sys.argv[2]) else 0)
@@ -65,7 +63,8 @@ raise SystemExit(1 if instance.acquire(sys.argv[2]) else 0)
         qtbot.waitUntil(lambda: process.poll() is not None, timeout=10000)
         out, err = process.communicate()
         assert process.returncode == 0, (out, err)
-        assert list(window._queue) == [incoming]
+        assert window.opened == [incoming]
+        assert window.raised == 1
     finally:
         if process.poll() is None:
             process.kill()

@@ -305,3 +305,21 @@ def _parse_block(raw: bytes) -> FileChange:
     if old != new and old and new and kind not in ("Renamed", "Copied"):
         raise PatchError("Different filenames require explicit rename/copy headers.")
     return FileChange(old, new, kind, added, removed, binary, old_mode, new_mode, raw)
+
+
+_TRAILER = re.compile(rb"\n(-- \r?\n[^\n]*\r?\n?\s*)\Z")
+
+
+def replace_block(patch: Patch, index: int, block: bytes) -> bytes:
+    """Swap one file's section of a patch, keeping every other byte, including the
+    email header before the first section and a format-patch signature after the last."""
+    starts = [m.start() for m in re.finditer(rb"(?m)^diff --git ", patch.data)]
+    begin = starts[index]
+    end = starts[index + 1] if index + 1 < len(starts) else len(patch.data)
+    trailer = b""
+    if index + 1 == len(starts):
+        found = _TRAILER.search(patch.data, begin)
+        if found:
+            trailer = patch.data[found.start(1) :]
+            end = found.start(1)
+    return patch.data[:begin] + block + trailer + patch.data[end:]

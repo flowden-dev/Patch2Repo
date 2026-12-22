@@ -3,7 +3,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from functools import partial
 
-from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -458,3 +458,61 @@ class DiffView(QWidget):
 
     def focused_editor(self) -> CodeEditor:
         return self._search_editor
+
+
+class SourceEditor(CodeEditor):
+    """An editable code view with live line numbers and syntax colors."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.filename = ""
+        self._coloring = False
+        self.setReadOnly(False)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(250)
+        self._timer.timeout.connect(self._recolor)
+        self.textChanged.connect(self._changed)
+
+    def load(self, text: str, filename: str):
+        from .diff import _syntax
+
+        self.filename = filename
+        syntax = _syntax(text, filename)
+        self.blockSignals(True)
+        self.set_lines(
+            tuple(
+                Line(line, i + 1, syntax=spans)
+                for i, (line, spans) in enumerate(zip(text.split("\n"), syntax, strict=False))
+            )
+        )
+        self.blockSignals(False)
+        self.document().clearUndoRedoStacks()
+        self.document().setModified(False)
+
+    def _changed(self):
+        if self._coloring:
+            return
+        old = self.lines
+        count = self.blockCount()
+        if count != len(old):
+            self.lines = tuple(
+                Line("", i + 1, syntax=old[i].syntax if i < len(old) else ()) for i in range(count)
+            )
+            self.update_gutter_width()
+            self.gutter.update()
+        self._timer.start()
+
+    def _recolor(self):
+        from .diff import _syntax
+
+        text = self.toPlainText()
+        self.lines = tuple(
+            Line("", i + 1, syntax=spans) for i, spans in enumerate(_syntax(text, self.filename))
+        )
+        self._coloring = True
+        try:
+            self.highlighter.rehighlight()
+        finally:
+            self._coloring = False
+        self.gutter.update()

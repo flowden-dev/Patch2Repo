@@ -9,16 +9,19 @@ python -m venv .venv
 # Windows: .venv\Scripts\activate
 # Linux:   source .venv/bin/activate
 python -m pip install -e '.[dev,packaging]'
-python -m patchtorepo
+python -m patch2repo
 ```
 
 The normal no-argument launch opens the UI; it does not install a menu or modify
-any repository. Use an isolated settings directory for development:
+any repository. Paths on the command line open as tabs; they may be patches, ZIP
+bundles or folders. Use an isolated settings directory for development:
 
 ```powershell
-$env:PATCHTOREPO_DATA = "$env:TEMP\patch-to-repo-development"
-python -m patchtorepo "C:\Downloads\example.patch"
+$env:PATCH2REPO_DATA = "$env:TEMP\patch2repo-development"
+python -m patch2repo "C:\Downloads\example.patch" "C:\Downloads\bundle.zip"
 ```
+
+`PATCHTOREPO_DATA` from older versions is still honored.
 
 `--smoke-test` creates a disposable repository, loads a sample patch, renders a
 real code comparison and exits. It bypasses normal preferences, legacy import,
@@ -31,7 +34,7 @@ python -m ruff check .
 python -m ruff format --check .
 python -m pytest -q
 python -m build
-python -m patchtorepo --smoke-test
+python -m patch2repo --smoke-test
 ```
 
 Set `QT_QPA_PLATFORM=offscreen` on a headless host. Tests use actual Git processes
@@ -60,7 +63,7 @@ python -m pip install '.[packaging]'
 python scripts/build.py
 ```
 
-PyInstaller creates `dist/PatchToRepo/`, smoke-tests the executable, and produces
+PyInstaller creates `dist/Patch2Repo/`, smoke-tests the executable, and produces
 a ZIP plus SHA-256 file. Build on the target OS; this is not a cross-compiler.
 Keep the EXE and `_internal` directory together. The Windows bundle retains
 replaceable Qt libraries; it does not use a one-file/self-extracting distribution.
@@ -86,14 +89,21 @@ Before announcing a Windows release, check on Windows 10 x64:
 4. Review text, binary, add/delete/rename changes; test 100%, 150% and 200% DPI
 5. Apply to a disposable repository and verify unchanged index/history
 6. Modify a reviewed file externally, then confirm Apply refuses the stale review
-7. Open another patch while busy; confirm it is queued without replacing the active one.
-   Select three numbered patches in Explorer and open them together; confirm they queue in order
+7. Open another patch while busy; confirm it opens in a new tab without replacing the active one.
+   Select three numbered patches in Explorer and open them together; confirm the tabs are in order.
+   Right-click a code-patcher ZIP and a folder of patches; confirm one tab per patch
 8. Reinstall from a different folder; move the downloaded source and verify the menu still works
 9. Remove integration; check default associations, unrelated shortcuts and repositories remain intact
 10. Build and smoke-test the EXE; open it interactively and inspect syntax highlighting
 11. Review a repository inside a OneDrive folder; confirm ordinary files are not reported as links
 12. On a machine with only Visual Studio's Git, confirm Git is found and Settings shows its version
-13. Open in editor with Auto, Visual Studio and VS Code; run `Uninstall-Windows.cmd` with the app open and closed
+13. Open in editor with Auto, Visual Studio, VS Code and Notepad++ (installer, portable copy chosen
+    with Browse); run `Uninstall-Windows.cmd` with the app open and closed
+14. Toggle the patch file, ZIP and folder menu entries in Settings; check Explorer after each save
+15. Update over a Patch to Repo 1.1 installation; confirm saved repositories and recovery copies
+    moved, the old menu entry is gone and only one menu entry is shown
+16. Commit and push to a GitHub repository through Git Credential Manager, once signed in and
+    once signed out; push a branch without upstream and confirm the message
 
 Linux engine/UI checks do not prove Explorer, PowerShell shortcut creation,
 Windows file locking, Windows filesystem semantics or DPI behavior.
@@ -105,9 +115,10 @@ window stays focused: both text panes must move immediately. Repeat vertically
 and with unequal line lengths. At 100%, 125% and 150% scaling, confirm that the
 footer remains readable and review confirmation is next to Apply.
 
-Toggle Close after apply, restart and confirm it is remembered. A verified
-application closes when enabled; a failed check/apply or unverified result must
-remain visible. If another patch was queued, the window stays open.
+Toggle Close when done, restart and confirm it is remembered. A verified
+apply (and commit, when Commit after apply is on) closes the tab when enabled; a
+failed check, apply, commit or push must remain visible. The window closes only
+when the last tab closes this way.
 
 ### Change overview acceptance
 

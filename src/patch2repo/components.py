@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -544,36 +545,44 @@ class DropOverlay(QWidget):
 
 class EmptyState(QWidget):
     open_requested = Signal()
+    folder_requested = Signal()
     add_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         outer = QVBoxLayout(self)
+        outer.setContentsMargins(24, 16, 24, 16)
+        self.status = StatusBanner()
+        self.status.hide()
+        outer.addWidget(self.status)
         outer.addStretch(3)
         column = QVBoxLayout()
         column.setSpacing(10)
         logo = QLabel()
         logo.setPixmap(app_pixmap(88, self.devicePixelRatioF()))
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title = QLabel("Drop a patch to start reviewing")
+        title = QLabel("Drop patches here to start reviewing")
         title.setObjectName("bigTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hint = QLabel(
-            "Right-click a .patch, .diff or .mpatch file in Explorer and choose\n"
-            "Review and apply patch, or open one here."
+            "Right-click a patch, a ZIP bundle or a folder in Explorer and choose\n"
+            "Review with Patch2Repo, or open one here."
         )
         hint.setObjectName("dim")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         buttons = QHBoxLayout()
         buttons.addStretch()
-        self.open_button = QPushButton(icons.icon("folder-open", "void"), "  Open patch")
+        self.open_button = QPushButton(icons.icon("folder-open", "void"), "  Open patch or ZIP")
         self.open_button.setObjectName("primary")
-        self.open_button.setToolTip("Open patch · Ctrl+O")
+        self.open_button.setToolTip("Open patches or a ZIP bundle · Ctrl+O")
         self.open_button.clicked.connect(self.open_requested)
+        self.folder_button = QPushButton(icons.icon("folder"), "  Open folder")
+        self.folder_button.setToolTip("Open every patch in a folder · Ctrl+Shift+O")
+        self.folder_button.clicked.connect(self.folder_requested)
         self.add_button = QPushButton(icons.icon("folder-plus"), "  Add repository")
         self.add_button.clicked.connect(self.add_requested)
-        buttons.addWidget(self.open_button)
-        buttons.addWidget(self.add_button)
+        for button in (self.open_button, self.folder_button, self.add_button):
+            buttons.addWidget(button)
         buttons.addStretch()
         self.facts = QLabel()
         self.facts.setObjectName("faint")
@@ -581,7 +590,12 @@ class EmptyState(QWidget):
         keys = QHBoxLayout()
         keys.setSpacing(6)
         keys.addStretch()
-        for key, text in (("F8", "next change"), ("Ctrl+Enter", "apply"), ("F1", "all shortcuts")):
+        for key, text in (
+            ("F8", "next change"),
+            ("Ctrl+Enter", "apply, then commit"),
+            ("Ctrl+Tab", "next patch"),
+            ("F1", "all shortcuts"),
+        ):
             cap = QLabel(key)
             cap.setObjectName("keycap")
             label = QLabel(text)
@@ -602,6 +616,10 @@ class EmptyState(QWidget):
         column.addWidget(self.facts)
         outer.addLayout(column)
         outer.addStretch(4)
+
+    def show_status(self, text: str, tone: str = "info"):
+        self.status.set(text, tone)
+        self.status.setVisible(bool(text))
 
 
 def app_pixmap(size: int, scale: float = 1.0):
@@ -780,3 +798,170 @@ class NotesView(QScrollArea):
             layout.addWidget(rich(warning, "dim"))
         layout.addStretch()
         self.setWidget(page)
+
+
+KIND_LETTERS = {"Added": "A", "Deleted": "D", "Renamed": "R", "Copied": "C", "Modified": "M"}
+
+
+class CommitPanel(QWidget):
+    """The message and file list for committing an applied patch."""
+
+    commit_requested = Signal()
+    copy_requested = Signal()
+    SUBJECT_LIMIT = 72
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("commitPage")
+        self._original = ""
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setSpacing(10)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        head.addWidget(icon_label("commit", "signal", 18))
+        title = QLabel("Commit")
+        title.setObjectName("bigTitle")
+        head.addWidget(title)
+        head.addSpacing(8)
+        self.target = QLabel("")
+        self.target.setObjectName("mono")
+        self.target.setTextFormat(Qt.TextFormat.RichText)
+        head.addWidget(self.target, 1)
+        layout.addLayout(head)
+        self.intro = QLabel(
+            "After Apply, this commits exactly the patch's files with the message below. "
+            "Other changes in the repository stay as they are."
+        )
+        self.intro.setObjectName("dim")
+        self.intro.setWordWrap(True)
+        layout.addWidget(self.intro)
+        message_head = QHBoxLayout()
+        label = QLabel("Message")
+        label.setObjectName("cardTitle")
+        message_head.addWidget(label)
+        self.counter = QLabel("")
+        self.counter.setObjectName("count")
+        message_head.addWidget(self.counter)
+        message_head.addStretch()
+        self.reset = QPushButton(icons.icon("undo"), " Use report message")
+        self.reset.setObjectName("ghost")
+        self.reset.setToolTip("Restore the message from the delivery report")
+        self.reset.clicked.connect(lambda: self.editor.setPlainText(self._original))
+        self.copy = QPushButton(icons.icon("copy", "signal"), " Copy")
+        self.copy.setObjectName("ghost")
+        self.copy.setToolTip("Copy the commit message · Ctrl+Shift+C")
+        self.copy.clicked.connect(self.copy_requested)
+        message_head.addWidget(self.reset)
+        message_head.addWidget(self.copy)
+        layout.addLayout(message_head)
+        self.editor = QPlainTextEdit()
+        self.editor.setObjectName("commitEditor")
+        self.editor.setPlaceholderText(
+            "Summary on the first line\n\nDetails after a blank line, if the summary is not enough."
+        )
+        self.editor.setTabChangesFocus(True)
+        self.editor.setMinimumHeight(110)
+        self.editor.textChanged.connect(self._count)
+        layout.addWidget(self.editor, 2)
+        self.problem = QLabel("")
+        self.problem.setObjectName("commitProblem")
+        self.problem.setWordWrap(True)
+        self.problem.setTextFormat(Qt.TextFormat.PlainText)
+        self.problem.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.problem.hide()
+        layout.addWidget(self.problem)
+        files_head = QHBoxLayout()
+        self.files_title = QLabel("Files")
+        self.files_title.setObjectName("cardTitle")
+        files_head.addWidget(self.files_title)
+        files_head.addStretch()
+        layout.addLayout(files_head)
+        self.files = QLabel("")
+        self.files.setObjectName("commitFiles")
+        self.files.setTextFormat(Qt.TextFormat.RichText)
+        self.files.setWordWrap(True)
+        self.files.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.files.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(self.files)
+        layout.addWidget(scroll, 1)
+        bottom = QHBoxLayout()
+        self.result = QLabel("")
+        self.result.setObjectName("dim")
+        self.result.setWordWrap(True)
+        self.result.setTextFormat(Qt.TextFormat.PlainText)
+        self.result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        bottom.addWidget(self.result, 1)
+        self.button = QPushButton(icons.icon("commit", "signal"), " Commit")
+        self.button.setToolTip("Commit the applied files · Ctrl+Enter")
+        self.button.clicked.connect(self.commit_requested)
+        bottom.addWidget(self.button)
+        layout.addLayout(bottom)
+        self._count()
+
+    def set_message(self, text: str):
+        self._original = text
+        self.editor.setPlainText(text)
+        self.reset.setVisible(bool(text))
+
+    def message(self) -> str:
+        return self.editor.toPlainText()
+
+    def _count(self):
+        subject = self.message().strip().split("\n", 1)[0].strip() if self.message().strip() else ""
+        size = len(subject)
+        color = C.AMBER if size > self.SUBJECT_LIMIT else C.DIM
+        self.counter.setText(
+            f'<span style="color:{color}">{size}/{self.SUBJECT_LIMIT}</span>' if size else ""
+        )
+        self.reset.setEnabled(bool(self._original) and self.message() != self._original)
+
+    def set_target(self, repository: str, branch: str = "", upstream: str = ""):
+        if not repository:
+            self.target.setText(f'<span style="color:{C.FAINT}">No repository selected</span>')
+            return
+        parts = [f'<span style="color:{C.TEXT}">{html.escape(repository)}</span>']
+        if branch:
+            parts.append(f'<span style="color:{C.SIGNAL}">{html.escape(branch)}</span>')
+        if upstream:
+            parts.append(f'<span style="color:{C.FAINT}">→ {html.escape(upstream)}</span>')
+        self.target.setText("&nbsp;&nbsp;".join(parts))
+
+    def show_files(self, rows: list[tuple[str, str]], marks: dict[str, str] | None = None):
+        """rows: (kind, path). marks: path → short note shown after the path."""
+        marks = marks or {}
+        colors = {"A": C.ADDED, "D": C.REMOVED, "R": C.AMBER, "C": C.AMBER, "M": C.SIGNAL}
+        lines = []
+        for kind, path in rows[:400]:
+            letter = KIND_LETTERS.get(kind, kind[:1])
+            note = marks.get(path, "")
+            suffix = (
+                f'&nbsp;&nbsp;<span style="color:{C.AMBER}">{html.escape(note)}</span>'
+                if note
+                else ""
+            )
+            lines.append(
+                f'<span style="color:{colors.get(letter, C.DIM)}; font-weight:700">{letter}</span>'
+                f"&nbsp;&nbsp;{html.escape(path)}{suffix}"
+            )
+        if len(rows) > 400:
+            lines.append(f'<span style="color:{C.FAINT}">… {len(rows) - 400:,} more</span>')
+        self.files.setText(
+            f"<div style=\"font-family:'{MONO_FAMILY}'; line-height:150%\">"
+            + "<br>".join(lines)
+            + "</div>"
+        )
+        self.files_title.setText(f"Files  {len(rows)}")
+
+    def show_problem(self, text: str, tone: str = "warn"):
+        self.problem.setText(text)
+        self.problem.setProperty("tone", tone)
+        self.problem.style().unpolish(self.problem)
+        self.problem.style().polish(self.problem)
+        self.problem.setVisible(bool(text))
+
+    def show_result(self, text: str):
+        self.result.setText(text)

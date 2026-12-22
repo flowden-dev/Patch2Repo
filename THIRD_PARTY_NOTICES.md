@@ -1,6 +1,6 @@
 # Third-party notices
 
-The Patch to Repo application source, the app icon and the interface icons are
+The Patch2Repo application source, the app icon and the interface icons are
 original work under the project's MIT license.
 
 | Component | Use | Upstream license / source |

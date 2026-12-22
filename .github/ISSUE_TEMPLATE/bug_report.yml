@@ -6,7 +6,7 @@ body:
     id: versions
     attributes:
       label: Versions
-      description: Patch to Repo (About dialog), Windows, Python (source installs only) and Git versions
+      description: Patch2Repo (About dialog), Windows, Python (source installs only) and Git versions
     validations:
       required: true
   - type: textarea

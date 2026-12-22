@@ -1,3 +1,3 @@
-from patchtorepo.app import main
+from patch2repo.app import main
 
 raise SystemExit(main())

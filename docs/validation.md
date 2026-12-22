@@ -1,12 +1,12 @@
 # Validation
 
-This record describes local checks for version **1.1.0** on **2026-12-20**.
+This record describes local checks for version **1.2.0** on **2026-12-21**.
 It does not represent a hosted CI run or native Windows acceptance.
 
 | Check | Result |
 | --- | --- |
 | Environment | Python 3.13, Git 2.43.0, PySide6 6.8.3; Linux x86_64 |
-| Regression suite | 215 passed; 2 skipped |
+| Regression suite | 259 passed; 2 skipped |
 | Ruff lint and formatting | Passed |
 | Source distribution and wheel | Built; fonts and icons included in the wheel |
 | Application smoke test | Passed from source and from the installed wheel |
@@ -19,9 +19,14 @@ The skipped cases need the native Windows registry, Start menu shortcuts and
 The suite covers real Git application, index and history preservation, repository
 scanning, local edits, stale reviews, unsafe paths, attributes and encodings, binary
 patches, recovery failures, draft editing, scroll synchronization, change navigation
-across files, review progress, the patch queue, delivery report parsing, commit
-message copying, editor commands, Git discovery, reparse point handling and old
-installation cleanup.
+across files and patches, review progress, patch tabs, ZIP bundles and folders,
+delivery report parsing and order, commits that leave other staged work alone,
+commit plans with local edits, later edits and ignored files, hook rejections,
+pushes to a local remote, batch apply and commit across repositories, rechecks of
+other tabs, job coordination between tabs, settings migration from Patch to Repo,
+editor detection, Git discovery, reparse point handling and old installation
+cleanup.
 
-Windows executable, Explorer, Visual Studio, DPI and title bar behavior still require
-the [manual Windows acceptance checks](development.md#manual-windows-acceptance).
+Windows executable, Explorer, Visual Studio, Notepad++, Git Credential Manager, DPI
+and title bar behavior still require the
+[manual Windows acceptance checks](development.md#manual-windows-acceptance).

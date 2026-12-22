@@ -15,9 +15,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def local_folder() -> Path:
+    return Path(os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData/Local"))
+
+
 def data_directory() -> Path:
-    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData/Local")
-    return Path(local) / "PatchToRepo"
+    return local_folder() / "Patch2Repo"
+
+
+def legacy_directory() -> Path:
+    """Where versions before 1.2 (named Patch to Repo) were installed."""
+    return local_folder() / "PatchToRepo"
 
 
 def check_python() -> None:
@@ -70,44 +78,56 @@ def install() -> int:
     python = runtime / "Scripts/python.exe"
     if not runtime_works(python):
         if runtime.exists() and not remove_tree(runtime):
-            raise SystemExit("Close Patch to Repo, then run setup again.")
+            raise SystemExit("Close Patch2Repo, then run setup again.")
         print("Creating a private Python environment...")
         venv.EnvBuilder(with_pip=True).create(runtime)
-    print("Installing Patch to Repo and its dependencies...")
+    print("Installing Patch2Repo and its dependencies...")
     result = subprocess.run([str(python), "-m", "pip", "install", "--upgrade", str(ROOT)])
     if result.returncode:
         raise SystemExit(
-            "Installation failed. Close Patch to Repo if it is open, check the internet "
+            "Installation failed. Close Patch2Repo if it is open, check the internet "
             "connection, and run setup again."
         )
-    subprocess.run([str(python), "-m", "patchtorepo", "--install-menu"], check=True)
-    subprocess.Popen([str(runtime / "Scripts/pythonw.exe"), "-m", "patchtorepo"])
-    print("Installed. Right-click a .patch file and choose Review and apply patch.")
-    print("On Windows 11 the command is under Show more options.")
+    subprocess.run([str(python), "-m", "patch2repo", "--install-menu"], check=True)
+    retire_legacy()
+    subprocess.Popen([str(runtime / "Scripts/pythonw.exe"), "-m", "patch2repo"])
+    print("Installed. Right-click a patch, a ZIP bundle or a folder and choose")
+    print("Review with Patch2Repo. On Windows 11 it is under Show more options.")
     return 0
+
+
+def retire_legacy() -> None:
+    """Remove the program files of Patch to Repo 1.1 and older. Its settings and recovery
+    copies move into the new folder the first time Patch2Repo starts."""
+    legacy = legacy_directory()
+    left = [legacy / name for name in ("runtime", "applications") if not remove_tree(legacy / name)]
+    if left:
+        print(f"Old program files are still in use and stay in {legacy}.")
+        print("They are removed the next time you run setup or start Patch2Repo.")
 
 
 def uninstall(purge: bool) -> int:
     sys.path.insert(0, str(ROOT / "src"))
-    from patchtorepo.integration import uninstall_menu
+    from patch2repo.integration import uninstall_menu
 
-    folder = data_directory()
+    folders = [data_directory(), legacy_directory()]
     staged = []
-    for name in ("runtime", "applications"):
-        source = folder / name
-        if not source.exists():
-            continue
-        target = folder / f".{name}.removing"
-        shutil.rmtree(target, ignore_errors=True)
-        try:
-            source.rename(target)
-        except OSError as exc:
-            for original, moved in staged:
-                moved.rename(original)
-            raise SystemExit(
-                "Patch to Repo is still running. Close it and run this again."
-            ) from exc
-        staged.append((source, target))
+    for folder in folders:
+        for name in ("runtime", "applications"):
+            source = folder / name
+            if not source.exists():
+                continue
+            target = folder / f".{name}.removing"
+            shutil.rmtree(target, ignore_errors=True)
+            try:
+                source.rename(target)
+            except OSError as exc:
+                for original, moved in staged:
+                    moved.rename(original)
+                raise SystemExit(
+                    "Patch2Repo is still running. Close it and run this again."
+                ) from exc
+            staged.append((source, target))
     uninstall_menu()
     for _original, moved in staged:
         shutil.rmtree(moved, ignore_errors=True)
@@ -115,12 +135,15 @@ def uninstall(purge: bool) -> int:
     if not purge and sys.stdin.isatty():
         answer = input("Also delete settings and recovery copies? [y/N] ").strip().lower()
         purge = answer in ("y", "yes")
-    if purge:
-        if not remove_tree(folder):
-            raise SystemExit(f"Could not delete {folder}. Close programs using it and retry.")
-        print(f"Deleted {folder}.")
-    elif folder.exists():
-        print(f"Kept settings and recovery copies in {folder}.")
+    for folder in folders:
+        if not folder.exists():
+            continue
+        if purge:
+            if not remove_tree(folder):
+                raise SystemExit(f"Could not delete {folder}. Close programs using it and retry.")
+            print(f"Deleted {folder}.")
+        else:
+            print(f"Kept settings and recovery copies in {folder}.")
     return 0
 
 

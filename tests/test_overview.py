@@ -9,11 +9,11 @@ from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QApplication
 from test_ui import make_window, ready
 
-from patchtorepo.diff import Line, Rendered, render
-from patchtorepo.engine import FileState
-from patchtorepo.overview import ChangeBlock, Marker, OverviewData
-from patchtorepo.theme import STYLE, C
-from patchtorepo.widgets import DiffView
+from patch2repo.diff import Line, Rendered, render
+from patch2repo.engine import FileState
+from patch2repo.overview import ChangeBlock, Marker, OverviewData
+from patch2repo.theme import STYLE, C
+from patch2repo.widgets import DiffView
 
 
 def long_comparison(changes=(0, 500, 999)):
@@ -232,20 +232,20 @@ def test_patch_counts_remain_exact_for_eof_only_and_limited_previews(qtbot, view
 
 def test_window_counts_match_patch_and_cached_selection(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
+    tab = ready(qtbot, window)
     change = patch.files[0]
-    assert window.diff.removed_count.text() == f"−{change.removed}"
-    assert window.diff.added_count.text() == f"+{change.added}"
-    assert window.files.topLevelItem(0).data(1, Qt.ItemDataRole.UserRole) == (
+    assert tab.diff.removed_count.text() == f"−{change.removed}"
+    assert tab.diff.added_count.text() == f"+{change.added}"
+    assert tab.files.topLevelItem(0).data(1, Qt.ItemDataRole.UserRole) == (
         change.removed,
         change.added,
     )
-    assert C.REMOVED in window.summary.text()
-    assert C.ADDED in window.summary.text()
-    original = window.diff.left.overview.data
-    window._file_changed(window.files.currentItem(), None)
-    assert window.diff.left.overview.data == original
-    assert window.diff.removed_count.text() == f"−{change.removed}"
+    assert C.REMOVED in tab.summary.text()
+    assert C.ADDED in tab.summary.text()
+    original = tab.diff.left.overview.data
+    tab._file_changed(tab.files.currentItem(), None)
+    assert tab.diff.left.overview.data == original
+    assert tab.diff.removed_count.text() == f"−{change.removed}"
 
 
 def test_scrollbar_sync_still_emits_viewport_updates_with_overview(qtbot, view):
@@ -356,28 +356,28 @@ def test_panes_remain_aligned_when_only_one_side_has_long_lines(qtbot, view):
 
 def test_compact_toolbar_counts_and_navigation_follow_review_state(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
+    tab = ready(qtbot, window)
     window.setStyleSheet(STYLE)
     window.resize(960, 620)
     qtbot.wait(30)
-    assert window.prev_change.isEnabled() and window.next_change.isEnabled()
+    assert tab.prev_change.isEnabled() and tab.next_change.isEnabled()
     controls = [
-        window.prev_change,
-        window.next_change,
-        window.diff.change_count,
-        window.diff.removed_count,
-        window.diff.added_count,
-        window.find_text,
-        window.encoding,
+        tab.prev_change,
+        tab.next_change,
+        tab.diff.change_count,
+        tab.diff.removed_count,
+        tab.diff.added_count,
+        tab.find_text,
+        tab.encoding,
     ]
     rectangles = [c.rect().translated(c.mapTo(window, QPoint())) for c in controls]
     for a, b in pairwise(rectangles):
         assert a.right() < b.left()
         assert abs(a.center().y() - b.center().y()) <= 1
     assert all(window.rect().contains(rect) for rect in rectangles)
-    window._invalidate_review("Repository check required")
-    assert not window.prev_change.isEnabled() and not window.next_change.isEnabled()
-    assert window.diff.change_count.text() == ""
+    tab._invalidate_review("Repository check required")
+    assert not tab.prev_change.isEnabled() and not tab.next_change.isEnabled()
+    assert tab.diff.change_count.text() == ""
 
 
 def test_both_marker_colors_render_and_disappear_when_cleared(qtbot, view):
@@ -400,7 +400,7 @@ def test_both_marker_colors_render_and_disappear_when_cleared(qtbot, view):
 def test_binary_patch_summary_does_not_claim_zero_text_changes(qtbot, tmp_path, repo):
     from conftest import run
 
-    from patchtorepo.patch import Patch
+    from patch2repo.patch import Patch
 
     binary = repo / "data.bin"
     binary.write_bytes(b"\0old")
@@ -410,11 +410,11 @@ def test_binary_patch_summary_does_not_claim_zero_text_changes(qtbot, tmp_path, 
     patch = Patch.parse(run(repo, "diff", "--binary"))
     run(repo, "checkout", "--", "data.bin")
     window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    assert "1 binary" in window.summary.text()
-    assert "−0" not in window.summary.text()
-    assert "+0" not in window.summary.text()
-    assert window.files.topLevelItem(0).text(1) == "binary"
-    assert not window.diff.left.overview.isEnabled()
-    assert window.diff.removed_count.text() == ""
-    assert window.diff.added_count.text() == ""
+    tab = ready(qtbot, window)
+    assert "1 binary" in tab.summary.text()
+    assert "−0" not in tab.summary.text()
+    assert "+0" not in tab.summary.text()
+    assert tab.files.topLevelItem(0).text(1) == "binary"
+    assert not tab.diff.left.overview.isEnabled()
+    assert tab.diff.removed_count.text() == ""
+    assert tab.diff.added_count.text() == ""

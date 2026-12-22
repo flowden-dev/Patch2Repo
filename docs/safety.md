@@ -6,7 +6,7 @@ file inventory with its own conservative review inventory. A check succeeds only
 when the forward operation works and the reverse operation does not.
 
 Patches apply as complete units. No `--reject`, `--3way`, `--unsafe-paths`,
-whitespace fixing, staging or automatic commits are used. Git ownership checks
+whitespace fixing or staging are used, and Apply never commits. Git ownership checks
 remain enabled. Inherited `GIT_*` routing/configuration variables are removed;
 Git is launched directly without a shell. Local repository configuration remains
 in effect, with strict whitespace matching and optional Git locks/fsmonitor
@@ -21,6 +21,7 @@ is disabled. External content filters are refused, not executed.
 - Spaces and UTF-8 filenames, byte-preserving legacy text contents, missing final newlines
 - Normal repositories, unborn branches and linked worktrees
 - Local modifications when ordinary Git application remains unambiguous
+- Patches read from ZIP archives in memory; folders searched without following links
 
 The preview uses the same Git directory/configuration and an explicitly isolated
 working tree containing affected files and ancestor `.gitattributes` files.
@@ -79,7 +80,11 @@ not skipped, partially applied or silently converted.
 | Git captured output | 8 MiB per stream |
 | Git index inventory | 64 MiB stdout; staged modes checked without reading tracked file contents |
 | Check/read command / apply process timeout | 45 / 120 seconds |
-| Incoming Explorer queue | 20 patches |
+| Open patch tabs | 30 |
+| Patches per ZIP archive or folder | 30 |
+| ZIP entries / bytes read per archive | 5,000 / 256 MiB |
+| Folder entries searched / depth | 5,000 / 2 levels below the folder |
+| Commit hooks / push | 300 / 180 seconds |
 
 Limit checks protect normal desktop responsiveness. Git's compressed binary
 payload framing, bounded zlib expansion and delta result sizes are validated
@@ -106,3 +111,25 @@ rolls back over newer edits.
 
 A successful apply is verified against the preview and repository identity/index.
 This verifies the expected working-file transformation, not program correctness.
+
+## Commit and push
+
+Committing is a separate step that only runs when the user asks for it, either
+directly or through the Commit after apply switch. The commit is built with
+`git commit --only` and the patch's paths, so content staged for other paths is
+neither committed nor unstaged. New files are marked with `git add --intent-to-add`
+first; when Git refuses the commit, for example because a hook rejects it, those
+marks are removed again and nothing else changes.
+
+Before committing, the plan lists files whose working copy already differed from
+HEAD before the patch, files that changed after Apply and new files matched by
+`.gitignore`. Any of these needs the user's confirmation, and the plan is computed
+again under the application lock and must match. Detached HEAD, unfinished merges
+or rebases, index conflicts and a missing Git identity refuse the commit. Messages
+keep lines that start with `#`; only outer blank lines and trailing spaces are
+removed. Commit hooks and signing configured for the repository run as usual.
+
+Push runs `git push` for the current branch only when it has an upstream. It never
+forces, never sets an upstream and never fetches or merges. Push is the only
+operation that lets Git prompt for credentials, so a credential helper such as Git
+Credential Manager can show its sign-in window. Other Git calls keep prompts off.

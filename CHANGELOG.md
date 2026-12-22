@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.2.0 (2026-12-22)
+
+Patch to Repo is now called Patch2Repo.
+
+### Added
+
+- Tabs: every open patch gets its own tab, and patches opened from Explorer while you review land in new tabs
+- ZIP bundles and folders open directly, one tab per patch, in the order the bundle's `__README.html` lists them
+- Commit from the app: only the patch's files are committed with the message from the report, which you can edit in the new Commit tab
+- Optional push after commit, plus Commit after apply and Close when done switches next to the Apply button
+- Apply all and Commit all for every patch that is ready, across repositories (Ctrl+Shift+Enter)
+- F8 continues into the next patch once the current one is reviewed
+- A patch that needs an earlier one is checked again after each apply and becomes ready by itself
+- Other tabs on the same repository are checked again after an apply or commit and keep their review marks when their files did not change
+- Required to-do items from the report are repeated after Apply and after the commit
+- Settings choose which Explorer menu entries are installed: patch files, ZIP archives, folders
+- A program file can be chosen for Visual Studio Code, Visual Studio and Notepad++
+- Edit the result of a file in the Compare view (F2) and save it into the patch (Ctrl+S). Only that file's section of the patch is rewritten, a copy of the old patch is kept, and a patch inside a ZIP bundle is updated in place together with its `changed-files` copy
+
+### Changed
+
+- Settings are split into General, Commit, Repositories and System pages; the data folder button moved to System
+- About shows only the version details and a GitHub link, and About and Keyboard shortcuts no longer have a Close button
+- Settings, saved repositories and recovery copies move from `%LOCALAPPDATA%\PatchToRepo` to `%LOCALAPPDATA%\Patch2Repo` on the first start; the old menu entry and program files are removed by setup
+- The Python package is `patch2repo`, so the app starts with `python -m patch2repo`
+- The window opens maximized, and a patch opened from Explorer brings it to the front without changing its size
+
+### Fixed
+
+- YAML files such as `.github/workflows/ci.yml` could not be compared (`Token.Literal.Scalar.Plain`), which dropped the whole review. Unknown token types now use their closest known color, and a coloring failure only turns the colors off
+- Notepad++ could be reported as missing although it was installed. It is now also found through the registry, `PATH` and Scoop, and its program file can be chosen in Settings
+
 ## 1.1.0 (2026-12-20)
 
 ### Added

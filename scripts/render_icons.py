@@ -11,7 +11,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF
 from PySide6.QtGui import QGuiApplication, QImage, QPainter
 from PySide6.QtSvg import QSvgRenderer
 
-RESOURCES = Path(__file__).resolve().parents[1] / "src/patchtorepo/resources"
+RESOURCES = Path(__file__).resolve().parents[1] / "src/patch2repo/resources"
 SMALL = (16, 20, 24, 32)
 LARGE = (40, 48, 64, 128, 256)
 

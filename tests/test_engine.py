@@ -4,9 +4,9 @@ import zipfile
 import pytest
 from conftest import run
 
-from patchtorepo.engine import ApplyError
-from patchtorepo.patch import Patch, PatchError
-from patchtorepo.storage import repository_lock
+from patch2repo.engine import ApplyError
+from patch2repo.patch import Patch, PatchError
+from patch2repo.storage import repository_lock
 
 
 def test_preview_and_apply_preserve_index_history_and_local_edits(engine, repo, patch):
@@ -219,7 +219,7 @@ def test_copy_patch_preserves_source(engine, repo):
 def test_failed_apply_keeps_recovery_bundle_and_does_not_claim_success(
     engine, repo, patch, monkeypatch
 ):
-    from patchtorepo.git import Result
+    from patch2repo.git import Result
 
     review = engine.review(repo, patch)
     original = engine.git.apply
