@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import os
+import re
 import traceback
 from pathlib import Path, PurePosixPath
 
@@ -40,7 +41,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import icons
+from . import cancel, icons
 from .components import (
     ROLE_BRANCH,
     ROLE_INDEX,
@@ -61,14 +62,17 @@ from .desktop import missing_editor_message, open_in_editor, resolve_editor, rev
 from .diff import display_text, render
 from .edits import edit_blocker, editable
 from .engine import (
+    AlreadyApplied,
     Applied,
     ApplyError,
     CommitError,
     CommitPlan,
     Committed,
+    Outdated,
     Pushed,
     commit_message,
     repository_image,
+    still_reviewed,
 )
 from .formatted import FormattedView, decode_images
 from .markdown import compare, is_markdown, preview
@@ -93,10 +97,18 @@ class Job(QThread):
         self.value = None
         self.error = None
         self.trace = ""
+        self.token = cancel.Token()
+
+    @property
+    def abandoned(self) -> bool:
+        return self.token.cancelled
 
     def run(self):
+        cancel.current.set(self.token)
         try:
             self.value = self.work()
+        except cancel.Cancelled:
+            pass
         except Exception as exc:
             self.error = exc
             self.trace = traceback.format_exc()
@@ -124,6 +136,17 @@ class PatchHighlighter(QSyntaxHighlighter):
                 return
 
 
+def misfit_text(error) -> str:
+    """Explain a patch that stopped fitting after something else changed its files."""
+    clash = re.search(r"patch failed: (.+):\d+", str(error))
+    if clash:
+        return (
+            f"This patch no longer fits: the lines it changes in {clash[1]} are different now. "
+            "It needs a new version. Details are in the Log tab."
+        )
+    return "The patch could not be checked again: " + str(error).splitlines()[0]
+
+
 def same_root(a, b) -> bool:
     return bool(a and b) and path_key(a) == path_key(b)
 
@@ -145,6 +168,7 @@ class ReviewTab(QWidget):
         self._job: Job | None = None
         self._job_kind = ""
         self._job_root = ""
+        self._job_vital = False
         self._pending = None
         self._render_jobs: set[Job] = set()
         self._active_render: Job | None = None
@@ -717,9 +741,10 @@ class ReviewTab(QWidget):
         )
 
     def finished(self) -> bool:
-        return self._stage in ("committed", "pushed") or (
-            self._applied and not self.host.option("commit_after_apply")
-        )
+        """Nothing left to do here: committed, and pushed when that is switched on."""
+        if self._stage == "committed":
+            return not self.host.option("push_after_commit")
+        return self._stage == "pushed"
 
     def has_message(self) -> bool:
         return bool(self.commit_panel.message().strip())
@@ -907,10 +932,12 @@ class ReviewTab(QWidget):
 
     # background jobs
 
-    def _run(self, message, work, success, failure=None, kind="read", root=None):
+    def _run(self, message, work, success, failure=None, kind="read", root=None, vital=False):
+        """Start work off the UI thread. Vital work writes something and is never cancelled."""
         if self._job or self._pending:
             return False
-        request = (message, work, success, failure, kind, str(root) if root else "")
+        vital = vital or kind == "write"
+        request = (message, work, success, failure, kind, str(root) if root else "", vital)
         if not self.host.may_start(self, kind, request[5]):
             self._pending = request
             self._status(f"Waiting for another patch to finish. Then: {message}", "busy")
@@ -929,19 +956,19 @@ class ReviewTab(QWidget):
         self._start(request)
         return True
 
-    def cancel_pending(self):
-        self._pending = None
-
     def _start(self, request):
-        message, work, success, failure, kind, root = request
+        message, work, success, failure, kind, root, vital = request
         self._status(message, "busy")
         job = Job(work, self)
         self._job = job
-        self._job_kind, self._job_root = kind, root
+        self._job_kind, self._job_root, self._job_vital = kind, root, vital
 
         def finished():
+            if job.abandoned:
+                return
             self._job = None
             self._job_kind = self._job_root = ""
+            self._job_vital = False
             self._controls()
             if job.error is not None:
                 self.diagnostics.appendPlainText(str(job.error))
@@ -970,12 +997,28 @@ class ReviewTab(QWidget):
         self._controls()
         job.start()
 
-    def wait(self):
+    def queued_write(self) -> bool:
+        return self._pending is not None and self._pending[6]
+
+    def must_finish(self) -> bool:
+        """Work is running that changes files or would be left half done."""
+        if self._doing in ("commit", "push"):
+            return True
+        return self._job is not None and self._job_vital
+
+    def abandon(self) -> list[tuple[Job, str, str]]:
+        """Give up reads and previews for good, before the tab or the window closes."""
+        self._pending = None
+        self._revalidate_wanted = False
         self._render_generation += 1
-        for job in list(self._render_jobs):
-            job.wait()
+        jobs = [(job, "local", "") for job in self._render_jobs]
         if self._job is not None:
-            self._job.wait()
+            jobs.append((self._job, self._job_kind, self._job_root))
+        self._render_jobs.clear()
+        self._job = None
+        for job, _, _ in jobs:
+            job.token.cancel()
+        return jobs
 
     # repositories
 
@@ -1146,9 +1189,13 @@ class ReviewTab(QWidget):
                 self.diff.clear("Several repositories fit this patch. Pick one above.")
             else:
                 applied = [c for c in candidates if c.status == "applied"]
+                if len(applied) == 1:
+                    self._refresh_repos(applied[0].root, candidates)
+                    self.pick_up(Path(applied[0].root))
+                    return
                 if applied:
                     self._status(
-                        f"This patch looks already applied in {Path(applied[0].root).name}. No saved repository needs it.",
+                        f"This patch is already applied in {len(applied)} repositories. Pick one to commit it there.",
                         "warn",
                     )
                 else:
@@ -1249,6 +1296,9 @@ class ReviewTab(QWidget):
             self._accept_review(review)
 
         def failed(error):
+            if isinstance(error, AlreadyApplied):
+                self.pick_up(root)
+                return
             self._show_file_header(None, "Preview could not be built")
             with QSignalBlocker(self.repos):
                 index = self.repos.currentIndex()
@@ -1262,6 +1312,48 @@ class ReviewTab(QWidget):
         self._run(
             "Checking and building the before/after preview…",
             lambda: engine.review(root, patch),
+            done,
+            failed,
+            kind="read",
+            root=root,
+        )
+
+    def pick_up(self, root: Path):
+        """Pick up a patch that is in the working files but was not committed yet."""
+        engine, patch, name = self.engine, self.patch, root.name
+
+        def done(result):
+            review, plan, committed = result
+            if committed or plan.empty:
+                self.diff.clear("This patch is already applied and committed.")
+                self._status(f"Already applied and committed in {name}. Nothing left to commit.")
+                self.tabs.setCurrentIndex(TAB_LOG)
+                return
+            self._accept_review(review)
+            self._applied = True
+            self._stage = "applied"
+            self._plan = plan
+            self._show_commit_files(plan)
+            self.commit_panel.set_target(self._target_name(), plan.branch, plan.upstream)
+            self.commit_panel.show_problem(
+                plan.problem or "\n".join(plan.warnings), "error" if plan.problem else "warn"
+            )
+            step = "Commit and push" if self.host.option("push_after_commit") else "Commit"
+            self._status(
+                f"Already applied in {name}, but not committed yet. Click {step} to finish."
+            )
+            self._controls()
+
+        def failed(error):
+            self.diff.clear("This patch is already applied.")
+            self._status(
+                f"This patch looks already applied in {name}. {str(error).splitlines()[0]}", "warn"
+            )
+            self.tabs.setCurrentIndex(TAB_LOG)
+
+        self._run(
+            f"Already applied in {name}. Checking what is left to commit…",
+            lambda: engine.pick_up(root, patch),
             done,
             failed,
             kind="read",
@@ -1316,9 +1408,10 @@ class ReviewTab(QWidget):
         else:
             self.files.setCurrentItem(item)
 
-    def revalidate(self):
-        """Check again after another patch wrote to the repository, keeping review marks
-        when the result is byte for byte the same."""
+    def revalidate(self, failure: str = ""):
+        """Check again after the repository changed. Review marks stay when every file is as
+        it was reviewed or as another patch from this window left it. `failure` is why an
+        apply stopped before it changed anything."""
         if self._applied or self._draft_dirty or not self.patch or not self.engine:
             return
         if self.busy():
@@ -1329,44 +1422,57 @@ class ReviewTab(QWidget):
                 self.detect()
             return
         review, engine, root = self.review, self.engine, self.review.repo.root
+        known = self.host.known_states(root)
 
         def done(fresh):
-            same = (
-                fresh.before == review.before
-                and fresh.after == review.after
-                and fresh.attribute_digest == review.attribute_digest
-            )
-            if same and self.review is review:
-                acknowledged = self.ack.isChecked()
+            if still_reviewed(review, fresh, known) and self.review is review:
+                acknowledged = self.ack.isChecked() or bool(failure)
+                moved = {
+                    i for i in range(len(fresh.patch.files)) if review.pair(i) != fresh.pair(i)
+                }
+                for key in [k for k in self._render_cache if k[0] in moved]:
+                    del self._render_cache[key]
                 self._accept_review(fresh, keep_progress=True)
                 with QSignalBlocker(self.ack):
                     self.ack.setChecked(acknowledged)
-                if self._active_render is not None or not self.diff.rendered.left:
-                    item = self.files.currentItem()
-                    if item is not None:
-                        self._render_generation += 1
-                        self._file_changed(item)
+                stale = self._active_render is not None or not self.diff.rendered.left
+                item = self.files.currentItem()
+                if item is not None and (stale or self._current in moved):
+                    self._render_generation += 1
+                    self._file_changed(item)
+                if failure:
+                    self._status(
+                        f"Nothing was applied: {failure.rstrip('.')}. You can try again.", "warn"
+                    )
+                    return
                 self._status(
                     f"Still fits {root.name} after the other change. Your review marks are kept.",
                     "ok",
                 )
                 return
+            started = bool(self._reviewed)
             self._render_generation += 1
             self._render_cache.clear()
             self._reset_review_progress()
             self.ack.setChecked(False)
             self._accept_review(fresh)
-            self._status(
-                "Another patch changed these files. The preview was rebuilt, review it again.",
-                "warn",
-            )
+            if started:
+                self._status(
+                    f"Files in {root.name} changed since your review. "
+                    "The preview is up to date, review it again.",
+                    "warn",
+                )
 
         def failed(error):
+            if isinstance(error, AlreadyApplied):
+                self._invalidate_review("This patch is already applied.")
+                self.pick_up(root)
+                return
             self._invalidate_review("This patch no longer fits. See Log.")
             self._show_file_header(None, "Preview could not be built")
             self._needs_target = True
             self._status(
-                "After the other change this patch no longer fits: " + str(error).splitlines()[0],
+                misfit_text(error),
                 "warn",
             )
 
@@ -1636,6 +1742,8 @@ class ReviewTab(QWidget):
         self._active_render = job
 
         def finished():
+            if job.abandoned:
+                return
             self._render_jobs.discard(job)
             if self._active_render is job:
                 self._active_render = None
@@ -1748,6 +1856,8 @@ class ReviewTab(QWidget):
         self._render_jobs.add(job)
 
         def finished():
+            if job.abandoned:
+                return
             self._render_jobs.discard(job)
             self._prefetching = None
             job.deleteLater()
@@ -1990,7 +2100,7 @@ class ReviewTab(QWidget):
         self._controls()
 
     def can_close(self) -> bool:
-        if self._job is not None:
+        if self.must_finish():
             return False
         if self._editing is not None and self.result_editor.document().isModified():
             return (
@@ -2210,6 +2320,7 @@ class ReviewTab(QWidget):
             failed,
             kind="read",
             root=root,
+            vital=True,
         )
 
     # apply, commit, push
@@ -2247,7 +2358,7 @@ class ReviewTab(QWidget):
             self._invalidate_review("The selected repository differs from this review.")
             self._status("Repository changed. Run Check again before applying.", "warn")
             return False
-        review, engine = self.review, self.engine
+        review, engine, host = self.review, self.engine, self.host
         self.review = None
         self.ack.setChecked(False)
         self._chain = self.host.option("commit_after_apply") if chain is None else chain
@@ -2255,9 +2366,9 @@ class ReviewTab(QWidget):
         self._begin("apply")
 
         def work():
-            applied = engine.apply(review)
+            applied = engine.apply(review, host.known_states(review.repo.root))
             try:
-                plan = engine.commit_plan(review) if applied.verified else None
+                plan = engine.commit_plan(applied.review or review) if applied.verified else None
             except Exception as exc:
                 logging.getLogger("patch2repo").warning("Commit plan after apply: %s", exc)
                 plan = None
@@ -2265,7 +2376,10 @@ class ReviewTab(QWidget):
 
         def done(result: tuple[Applied, CommitPlan | None]):
             applied, plan = result
+            review = applied.review or checked
             self.review = review
+            if applied.verified:
+                host.remember_states(review)
             self._last_backup = applied.backup
             self._applied = True
             self._stage = "applied"
@@ -2297,15 +2411,24 @@ class ReviewTab(QWidget):
                 self._status(message, "ok")
                 self.commit(chained=True)
                 return
-            message += " Click Commit to commit it here, or use your usual Git client."
+            step = "Commit and push" if self.host.option("push_after_commit") else "Commit"
+            message += f" Not committed yet: click {step}, or use your usual Git client."
             self._status(self._with_todo(message), "ok")
             self._chain_end(True)
 
         def failed(error):
             self._fail()
-            self._status(str(error).splitlines()[0], "error")
+            text = str(error).splitlines()[0]
+            untouched = isinstance(error, Outdated) or not isinstance(error, ApplyError)
+            if untouched:
+                self._wrote = ""
+            self._status(text, "error")
             self._chain_end(False)
+            if untouched:
+                self.review = checked
+                self.revalidate("" if isinstance(error, Outdated) else text)
 
+        checked = review
         return self._run(
             f"Applying to {review.repo.root.name}…",
             work,

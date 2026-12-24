@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__, icons
-from .components import DropOverlay, EmptyState, app_pixmap
+from .components import DropOverlay, EmptyState, app_pixmap, linked_options
 from .engine import Engine
 from .git import Git
 from .integration import (
@@ -41,7 +41,7 @@ from .integration import (
 from .review import TAB_COMMIT, TAB_COMPARE, TAB_LOG, TAB_NOTES, TAB_SOURCE, Job, ReviewTab
 from .review import same_root as _same_root
 from .sources import Expanded, expand, natural_key
-from .storage import Store
+from .storage import Store, path_key
 from .theme import RESOURCES, C, code_family
 
 __all__ = [
@@ -89,7 +89,7 @@ KEYS = {
     "help": "F1",
 }
 READY = "Ready. Open patches, drop them here, or right-click one in Explorer."
-STILL_WORKING = "Still working. You can close this as soon as it is done."
+STILL_WORKING = "Still writing your changes. You can close this as soon as it is done."
 OPTIONS = (
     ("confirm_when_reviewed", "Confirm when all files are reviewed", False),
     ("commit_after_apply", "Commit after apply", False),
@@ -108,6 +108,9 @@ class MainWindow(QMainWindow):
         self.git_version = ""
         self._git_searched = False
         self._job: Job | None = None
+        self._job_vital = False
+        self._retired: dict[Job, tuple[str, str]] = {}
+        self._known_states: dict[str, dict[str, tuple[str, int]]] = {}
         self._loader: Job | None = None
         self._loads: deque[str] = deque()
         self._batch: dict | None = None
@@ -477,21 +480,22 @@ class MainWindow(QMainWindow):
     def close_tab(self, tab, done: bool = False) -> bool:
         if tab is None:
             return False
-        if tab._job is not None:
+        if tab.must_finish():
             tab._status(STILL_WORKING, "warn")
             return False
         if not done and not tab.can_close():
             return False
-        tab.cancel_pending()
+        self._retire(tab.abandon())
         if self._batch and tab in self._batch["queue"]:
             self._batch["queue"].remove(tab)
-        tab.wait()
+        if self._batch and self._batch["active"] is tab:
+            self._batch["active"] = None
         index = self._index_of(tab)
         if index >= 0:
             self.tab_bar.removeTab(index)
         self.stack.removeWidget(tab)
         tab.deleteLater()
-        self._update_chrome()
+        self.job_finished()
         if done and not self.tab_bar.count() and not self._loads and self._loader is None:
             self._closing_done = True
             QTimer.singleShot(0, self.close)
@@ -505,16 +509,18 @@ class MainWindow(QMainWindow):
     def set_option(self, key: str, value: bool):
         if self._options.get(key) == value:
             return
-        if not self.save(lambda: self.store.set(key, value)):
+        changes = {key: value, **linked_options(key, value, self._options)}
+        if not self.save(lambda: self.store.set_many(changes)):
             action = self._option_actions[key]
             action.blockSignals(True)
             action.setChecked(not value)
             action.blockSignals(False)
             return
-        self._options[key] = value
-        self._option_actions[key].blockSignals(True)
-        self._option_actions[key].setChecked(value)
-        self._option_actions[key].blockSignals(False)
+        for name, state in changes.items():
+            self._options[name] = state
+            self._option_actions[name].blockSignals(True)
+            self._option_actions[name].setChecked(state)
+            self._option_actions[name].blockSignals(False)
         for tab in self.tabs():
             tab._controls()
             tab.confirm_if_reviewed()
@@ -592,6 +598,10 @@ class MainWindow(QMainWindow):
             return False
         if kind == "local":
             return True
+        if kind == "write" and any(
+            scope == "scan" or _same_root(place, root) for scope, place in self._retired.values()
+        ):
+            return False
         for other in self.tabs():
             if other is tab:
                 continue
@@ -608,6 +618,29 @@ class MainWindow(QMainWindow):
             elif other_kind == "write" and (not root or _same_root(other_root, root)):
                 return False
         return True
+
+    def _retire(self, jobs):
+        """Let cancelled reads end in the background, detached from their closed tab."""
+        for job, kind, root in jobs:
+
+            def finished(job=job):
+                if self._retired.pop(job, None) is not None:
+                    job.deleteLater()
+                    self.job_finished()
+
+            self._retired[job] = (kind, root)
+            job.setParent(self)
+            job.finished.connect(finished)
+            if job.isFinished():
+                finished()
+
+    def known_states(self, root) -> dict[str, tuple[str, int]]:
+        """Files as the patches applied from this window left them."""
+        return dict(self._known_states.get(path_key(root), {}))
+
+    def remember_states(self, review):
+        states = self._known_states.setdefault(path_key(review.repo.root), {})
+        states.update({state.path: (state.digest, state.mode) for state in review.after})
 
     def job_finished(self, tab=None):
         for other in self.tabs():
@@ -745,6 +778,8 @@ class MainWindow(QMainWindow):
         noun = "patch" if done == 1 else "patches"
         message = f"{verb} {done} {noun}."
         tone = "ok"
+        if any(t.can_commit() for t in batch["done"]):
+            message += " Not committed yet: click Commit all to finish."
         if stopped is not None:
             left = len(batch["queue"])
             message = f"{verb} {done} of {batch['total']}. Stopped at {stopped.title()}: {reason}"
@@ -848,17 +883,19 @@ class MainWindow(QMainWindow):
                 )
                 tab.tabs.setCurrentIndex(TAB_SOURCE)
 
-        self._run("Looking for Git…", start, ready, failed)
+        self._run("Looking for Git…", start, ready, failed, vital=False)
 
-    def _run(self, message, work, success, failure=None):
+    def _run(self, message, work, success, failure=None, vital=True):
         if self._job is not None:
             return
         job = Job(work, self)
-        self._job = job
+        self._job, self._job_vital = job, vital
         if not self.tabs():
             self.empty.show_status(message, "busy")
 
         def finished():
+            if job.abandoned:
+                return
             self._job = None
             if job.error is not None:
                 logging.getLogger("patch2repo").error(
@@ -934,6 +971,8 @@ class MainWindow(QMainWindow):
             self.empty.show_status(f"Opening {path.name}…", "busy")
 
         def finished():
+            if job.abandoned:
+                return
             self._loader = None
             if job.error is not None:
                 message = str(job.error).splitlines()[0]
@@ -1000,7 +1039,9 @@ class MainWindow(QMainWindow):
                 self._status(f"Saved {repo.root}", "ok")
                 self.repos_changed()
 
-        self._run("Checking repository…", lambda: engine.repo_state(Path(folder)), done)
+        self._run(
+            "Checking repository…", lambda: engine.repo_state(Path(folder)), done, vital=False
+        )
 
     def open_backups(self):
         folder = self.store.folder / "backups"
@@ -1242,9 +1283,10 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def closeEvent(self, event):
-        if self._job is not None or any(tab._job is not None for tab in self.tabs()):
-            busy = next((tab for tab in self.tabs() if tab._job is not None), None)
-            if busy is not None and self._job is None and self.current_tab()._job is None:
+        writing = self._job is not None and self._job_vital
+        busy = next((tab for tab in self.tabs() if tab.must_finish() or tab.queued_write()), None)
+        if writing or busy is not None:
+            if busy is not None and not writing and self.current_tab() is not busy:
                 self.select_tab(busy)
             if self.current_tab() is None:
                 self.empty.status.note(STILL_WORKING, "warn")
@@ -1258,13 +1300,17 @@ class MainWindow(QMainWindow):
                     self.select_tab(tab)
                     event.ignore()
                     return
-        for tab in self.tabs():
-            tab.cancel_pending()
-            tab.wait()
-        if self._loader is not None:
-            self._loads.clear()
-            self._loader.wait()
         self.save(
             lambda: self.store.set("geometry", bytes(self.saveGeometry().toBase64()).decode())
         )
+        self.hide()
+        self._loads.clear()
+        self._batch = None
+        jobs = [job for tab in self.tabs() for job, _, _ in tab.abandon()]
+        jobs += [job for job in (self._loader, self._job, *self._retired) if job is not None]
+        self._loader = self._job = None
+        for job in jobs:
+            job.token.cancel()
+        for job in jobs:
+            job.wait()
         event.accept()

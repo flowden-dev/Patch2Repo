@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "patch2repo"
-version = "1.5.0"
+version = "1.6.0"
 description = "Review Git patches, ZIP bundles and folders side by side against your working files, apply them safely and commit them from one window."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"

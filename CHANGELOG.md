@@ -2,9 +2,30 @@
 
 ## Unreleased
 
+## 1.6.0 (2026-12-24)
+
 ### Added
 
+- A patch that is already applied but not committed can be committed after you open it again. This works for ZIPs with several patches too
 - The README and guides explain how to get patches from an AI agent with the code-patcher skill
+
+### Changed
+
+- You can go through several patches for the same repository one after another, even while the one before is still being committed or pushed. The next patch waits, is checked again and keeps your review if only the earlier patches changed its files
+- You can close a tab or the window while Patch2Repo only reads. The read is cancelled right away. Only an apply, a commit, a push or a save still has to finish
+- Opening patches needs far fewer Git calls, because repositories without the patched files are skipped early
+- When an apply stops before it changes anything, your review stays and you can try again
+- A patch that stops fitting names the file with the conflicting lines
+- Close when done now waits until the patch is committed, and pushed when Push after commit is on
+- Push after commit turns on Commit after apply. Turning off Commit after apply turns off Push after commit
+- After an apply without a commit, the status bar says that the change is not committed yet and what to click
+
+### Fixed
+
+- Applying the next patch for the same repository failed with "The repository changed since review", and the review was lost
+- Git activity from other programs, such as Visual Studio refreshing its status, counted as a change and blocked the apply
+- When another program held Git's index lock for a moment, the check or the commit failed right away. Patch2Repo now waits up to three seconds
+- With Commit after apply off and Close when done on, patches and the window closed after the apply and left the changes uncommitted
 
 ## 1.5.0 (2026-12-24)
 

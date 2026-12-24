@@ -1,8 +1,10 @@
 import pytest
+from conftest import run
 from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QLabel, QMessageBox
 from test_ui import make_window, ready
 
+from patch2repo.dialogs import SettingsDialog
 from patch2repo.diff import Line, Rendered
 from patch2repo.engine import Applied
 from patch2repo.patch import PatchError
@@ -34,11 +36,11 @@ def test_partner_editor_scrolls_without_focus_change(qtbot, side, axis):
     assert updates.count() > 1
 
 
-@pytest.mark.parametrize("enabled,second", [(False, False), (True, False), (True, True)])
-def test_close_when_done_after_verified_apply(qtbot, tmp_path, repo, patch, enabled, second):
+@pytest.mark.parametrize("second", [False, True])
+def test_close_when_done_waits_for_the_commit(qtbot, tmp_path, repo, patch, second):
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
-    window.set_option("close_after_apply", enabled)
+    window.set_option("close_after_apply", True)
     if second:
         other = tmp_path / "other.patch"
         other.write_bytes(patch.data)
@@ -47,15 +49,37 @@ def test_close_when_done_after_verified_apply(qtbot, tmp_path, repo, patch, enab
         window.select_tab(tab)
     tab.ack.setChecked(True)
     tab.apply()
-    qtbot.waitUntil(lambda: tab._job is None and tab._applied, timeout=10000)
-    if enabled and not second:
-        qtbot.waitUntil(lambda: not window.isVisible())
-    else:
-        qtbot.wait(30)
+    qtbot.waitUntil(lambda: tab._applied and window.idle(), timeout=10000)
+    qtbot.wait(30)
+    assert tab in window.tabs()
+    assert "Not committed yet" in tab.status_label.text()
+    assert tab.apply_button.text().strip() == "Commit"
+    tab.commit_panel.editor.setPlainText("Return two")
+    tab.commit()
+    if second:
+        qtbot.waitUntil(lambda: window.tab_count() == 1 and window.idle(), timeout=10000)
         assert window.isVisible()
-    if enabled and second:
-        qtbot.waitUntil(lambda: window.tab_count() == 1)
-    assert b"return 2" in (repo / "hello.cpp").read_bytes()
+    else:
+        qtbot.waitUntil(lambda: not window.isVisible(), timeout=10000)
+    assert run(repo, "log", "-1", "--format=%s").strip() == b"Return two"
+
+
+def test_push_and_commit_switches_stay_consistent(qtbot, tmp_path, repo, patch):
+    window = make_window(qtbot, tmp_path, repo, patch)
+    ready(qtbot, window)
+    window._option_actions["push_after_commit"].setChecked(True)
+    assert window.option("commit_after_apply")
+    assert window._option_actions["commit_after_apply"].isChecked()
+    assert window.store.get("commit_after_apply") is True
+    window._option_actions["commit_after_apply"].setChecked(False)
+    assert not window.option("push_after_commit")
+    assert not window._option_actions["push_after_commit"].isChecked()
+    dialog = SettingsDialog(window)
+    qtbot.addWidget(dialog)
+    dialog.options["push_after_commit"].setChecked(True)
+    assert dialog.options["commit_after_apply"].isChecked()
+    dialog.options["commit_after_apply"].setChecked(False)
+    assert not dialog.options["push_after_commit"].isChecked()
 
 
 @pytest.mark.parametrize("result", ["failure", "unverified"])
@@ -66,7 +90,7 @@ def test_close_option_does_not_hide_apply_problems(
     tab = ready(qtbot, window)
     window.set_option("close_after_apply", True)
 
-    def apply(_):
+    def apply(*_):
         if result == "failure":
             raise PatchError("simulated apply failure")
         return Applied(tmp_path / "backup.zip", "verification mismatch", False)
@@ -80,7 +104,8 @@ def test_close_option_does_not_hide_apply_problems(
     assert window.tab_count() == 1
     assert tab.status.tone in ("warn", "error")
     if result == "failure":
-        assert not tab.apply_button.isEnabled()
+        assert "Nothing was applied: simulated apply failure." in tab.status_label.text()
+        assert tab.apply_button.isEnabled()
 
 
 def test_options_persist_and_save_failure_reverts(qtbot, tmp_path, repo, patch, monkeypatch):
@@ -100,7 +125,7 @@ def test_options_persist_and_save_failure_reverts(qtbot, tmp_path, repo, patch, 
     def fail(*args):
         raise OSError("disk full")
 
-    monkeypatch.setattr(window.store, "set", fail)
+    monkeypatch.setattr(window.store, "set_many", fail)
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
     window._option_actions["close_after_apply"].setChecked(False)
     assert window._option_actions["close_after_apply"].isChecked()

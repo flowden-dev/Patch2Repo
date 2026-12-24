@@ -5,7 +5,7 @@ import subprocess
 import pytest
 from conftest import run
 
-from patch2repo.engine import CommitError, commit_message
+from patch2repo.engine import AlreadyApplied, CommitError, commit_message
 from patch2repo.patch import Patch
 
 
@@ -197,3 +197,48 @@ def test_push_without_upstream_or_behind_remote_explains_the_next_step(
     run(repo, "checkout", "-q", "-b", "topic")
     with pytest.raises(CommitError, match="no upstream"):
         engine.push(repo)
+
+
+def test_applied_patch_can_be_picked_up_without_writing(engine, repo, patch):
+    original = (repo / "hello.cpp").read_bytes()
+    engine.apply(engine.review(repo, patch))
+    applied = (repo / "hello.cpp").read_bytes()
+    index = (repo / ".git" / "index").read_bytes()
+    with pytest.raises(AlreadyApplied):
+        engine.review(repo, patch)
+    review, plan, committed = engine.pick_up(repo, patch)
+    assert not committed
+    assert review.before[0].content == original
+    assert review.after[0].content == applied
+    assert review.dirty == ()
+    assert plan.paths == ("hello.cpp",)
+    assert (repo / "hello.cpp").read_bytes() == applied
+    assert (repo / ".git" / "index").read_bytes() == index
+    engine.commit(review, "Return two", plan)
+    assert engine.pick_up(repo, patch)[2]
+
+
+@pytest.mark.parametrize("autocrlf", ["false", "true"])
+def test_picked_up_patch_reports_other_edits(engine, repo, autocrlf):
+    run(repo, "config", "core.autocrlf", autocrlf)
+    end = b"\r\n" if autocrlf == "true" else b"\n"
+    text = b"".join(b"line %d" % n + end for n in range(30))
+    (repo / "long.txt").write_bytes(text)
+    (repo / "plain.txt").write_bytes(b"one" + end)
+    run(repo, "add", ".")
+    run(repo, "commit", "-qm", "files")
+    (repo / "long.txt").write_bytes(text.replace(b"line 2" + end, b"changed" + end))
+    (repo / "plain.txt").write_bytes(b"two" + end)
+    (repo / "new.txt").write_bytes(b"new" + end)
+    run(repo, "add", "-N", "new.txt")
+    patch = Patch.parse(run(repo, "diff", "--binary", "--full-index"), "long.patch")
+    run(repo, "reset", "-q")
+    review, plan, committed = engine.pick_up(repo, patch)
+    assert not committed
+    assert review.dirty == ()
+    assert set(plan.paths) == {"long.txt", "plain.txt", "new.txt"}
+    changed = (repo / "long.txt").read_bytes().replace(b"line 25", b"mine")
+    (repo / "long.txt").write_bytes(changed)
+    review, plan, _ = engine.pick_up(repo, patch)
+    assert review.dirty == ("long.txt",)
+    assert "long.txt" in plan.warnings[0]

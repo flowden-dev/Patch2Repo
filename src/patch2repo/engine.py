@@ -8,14 +8,16 @@ import os
 import re
 import stat
 import tempfile
-import threading
+import time
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from . import cancel
 from .git import Git
 from .patch import Patch, PatchError, replace_block, safe_path
 from .storage import path_key, repository_lock
@@ -23,6 +25,7 @@ from .storage import path_key, repository_lock
 MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_INDEX_OUTPUT = 64 * 1024 * 1024
+LOCK_WAIT = 3.0
 
 
 @dataclass(frozen=True)
@@ -84,6 +87,7 @@ class Applied:
     backup: Path
     diagnostics: str
     verified: bool
+    review: Review | None = None
 
 
 class ApplyError(PatchError):
@@ -92,8 +96,42 @@ class ApplyError(PatchError):
         self.backup = backup
 
 
+class Outdated(ApplyError):
+    """Files changed in a way the user has not seen. Nothing was applied."""
+
+
 class CommitError(PatchError):
     pass
+
+
+def still_reviewed(old: Review, new: Review, known: dict[str, tuple[str, int]] | None = None):
+    """Whether a review also covers a newer check of the same patch.
+
+    Every file has to be as it was, or as an earlier patch from this window left it.
+    `known` maps those paths to their digest and mode. Commits, a refreshed index and
+    unrelated files do not matter."""
+    known = known or {}
+    same_place = (
+        old.patch.data == new.patch.data
+        and old.repo.root == new.repo.root
+        and old.repo.git_dir == new.repo.git_dir
+        and old.repo.branch == new.repo.branch
+        and old.attribute_digest == new.attribute_digest
+    )
+    if not same_place or len(old.before) != len(new.before):
+        return False
+    states = zip(old.before, new.before, old.after, new.after, strict=True)
+    for was, now, result, new_result in states:
+        if was == now:
+            if result != new_result:
+                return False
+        elif known.get(now.path) != (now.digest, now.mode):
+            return False
+    return True
+
+
+class AlreadyApplied(PatchError):
+    """The working files already contain the patch."""
 
 
 @dataclass(frozen=True)
@@ -204,13 +242,6 @@ def _nul_paths(paths) -> bytes:
     return b"".join(p.encode("utf-8") + b"\0" for p in paths)
 
 
-def _digest_file(path: Path) -> str:
-    if not path.exists():
-        return "missing"
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
 REPARSE_POINT = 0x400
 NAME_SURROGATE = 0x20000000
 
@@ -253,6 +284,32 @@ def _safe_target(root: Path, relative: str) -> Path:
     return target
 
 
+def _wait_for_lock(lock: Path):
+    """Editors and other Git clients hold the index lock for a moment, for example to refresh it."""
+    deadline = time.monotonic() + LOCK_WAIT
+    while lock.exists():
+        cancel.check()
+        if time.monotonic() > deadline:
+            raise PatchError(
+                "Another program is using this repository (index.lock). "
+                "Wait until it is done, then click Check."
+            )
+        time.sleep(0.05)
+
+
+def _missing_file(root: Path, patch: Patch) -> str:
+    """A changed file that is absent under both names, so the patch cannot fit or be applied.
+
+    Answers for a repository's top folder without starting Git."""
+    if not (root / ".git").exists():
+        return ""
+    for change in patch.files:
+        if change.old and change.new:
+            if not any((root / name).exists() for name in (change.old, change.new)):
+                return change.old
+    return ""
+
+
 MAX_PREVIEW_IMAGE = 8 * 1024 * 1024
 
 
@@ -283,6 +340,7 @@ def snapshot(root: Path, paths: tuple[str, ...]) -> tuple[FileState, ...]:
     result = []
     total = 0
     for relative in paths:
+        cancel.check()
         target = _safe_target(root, relative)
         try:
             before = target.stat()
@@ -373,10 +431,11 @@ class Engine:
         self.data_dir = data_dir
 
     def repo_state(self, folder: Path) -> RepoState:
-        root_raw = self.git.run(folder, "rev-parse", "--show-toplevel").require().stdout
-        root = Path(os.fsdecode(root_raw.rstrip(b"\r\n"))).resolve(strict=True)
-        gd = self.git.run(root, "rev-parse", "--absolute-git-dir").require().stdout
-        git_dir = Path(os.fsdecode(gd.rstrip(b"\r\n"))).resolve(strict=True)
+        places = self.git.run(folder, "rev-parse", "--show-toplevel", "--absolute-git-dir")
+        lines = places.require().stdout.splitlines()
+        if len(lines) != 2:
+            raise PatchError("Git returned an unexpected repository location.")
+        root, git_dir = (Path(os.fsdecode(line)).resolve(strict=True) for line in lines)
         entries = (
             self.git.run(root, "ls-files", "--stage", "-z", max_output=MAX_INDEX_OUTPUT)
             .require()
@@ -401,30 +460,29 @@ class Engine:
             "REVERT_HEAD",
             "rebase-merge",
             "rebase-apply",
-            "index.lock",
         ):
             if (git_dir / name).exists():
                 raise PatchError(f"Finish the active Git operation first ({name}).")
-        sparse = self.git.run(root, "config", "--bool", "core.sparseCheckout")
-        if sparse.code not in (0, 1):
-            sparse.require()
-        if sparse.stdout.strip() == b"true":
-            raise PatchError("Sparse checkouts are unsupported. Use a full working tree.")
+        _wait_for_lock(git_dir / "index.lock")
+        config = self.git.run(root, "config", "--null", "--list").require().stdout
+        keys = {entry.split(b"\n", 1)[0].decode("utf-8") for entry in config.split(b"\0")}
+        if "core.sparsecheckout" in keys:
+            sparse = self.git.run(root, "config", "--bool", "core.sparseCheckout").require()
+            if sparse.stdout.strip() == b"true":
+                raise PatchError("Sparse checkouts are unsupported. Use a full working tree.")
         head_result = self.git.run(root, "rev-parse", "--verify", "--quiet", "HEAD")
         if head_result.code not in (0, 1):
             head_result.require()
         branch = self.git.run(root, "symbolic-ref", "--quiet", "--short", "HEAD")
         if branch.code not in (0, 1):
             branch.require()
-        config = self.git.run(root, "config", "--null", "--list").require().stdout
-        attr_config = self.git.run(root, "config", "--path", "--get", "core.attributesFile")
-        if attr_config.code not in (0, 1):
-            attr_config.require()
-        attr_path = attr_config.stdout.rstrip(b"\r\n")
-        attributes_file = (root / os.fsdecode(attr_path)).resolve() if attr_path else None
+        attributes_file = None
+        if "core.attributesfile" in keys:
+            attr_config = self.git.run(root, "config", "--path", "--get", "core.attributesFile")
+            attr_path = attr_config.require().stdout.rstrip(b"\r\n")
+            attributes_file = (root / os.fsdecode(attr_path)).resolve() if attr_path else None
         drivers = set()
-        for entry in config.split(b"\0"):
-            key = entry.split(b"\n", 1)[0].decode("utf-8")
+        for key in keys:
             if key.startswith("filter.") and key.rsplit(".", 1)[-1] in (
                 "clean",
                 "smudge",
@@ -437,7 +495,7 @@ class Engine:
             git_dir,
             head_result.stdout,
             branch.stdout,
-            _digest_file(git_dir / "index"),
+            hashlib.sha256(entries).hexdigest(),
             hashlib.sha256(config).hexdigest(),
             tuple(sorted(drivers)),
             attributes_file,
@@ -516,6 +574,10 @@ class Engine:
 
     def probe(self, folder: Path, patch: Patch) -> Candidate:
         try:
+            missing = _missing_file(folder, patch)
+            if missing:
+                score = sum((folder / p).exists() for p in patch.paths)
+                return Candidate(folder, "conflict", f"{missing} does not exist here.", score)
             repo = self.repo_state(folder)
             validate_boundaries(repo, patch.paths)
             self.validate_inventory(patch, repo.root)
@@ -529,18 +591,12 @@ class Engine:
         except (PatchError, OSError, UnicodeError) as exc:
             return Candidate(folder, "blocked", str(exc), -1)
 
-    def detect(
-        self, folders: list[str], patch: Patch, cancel: threading.Event | None = None
-    ) -> tuple[Candidate, ...]:
+    def detect(self, folders: list[str], patch: Patch) -> tuple[Candidate, ...]:
         unique = list({path_key(f): f for f in reversed(folders)}.values())[::-1][:50]
         result = []
         with ThreadPoolExecutor(max_workers=4, thread_name_prefix="repo-check") as pool:
-            jobs = {pool.submit(self.probe, Path(f), patch): f for f in unique}
+            jobs = [pool.submit(copy_context().run, self.probe, Path(f), patch) for f in unique]
             for future in as_completed(jobs):
-                if cancel and cancel.is_set():
-                    for job in jobs:
-                        job.cancel()
-                    break
                 result.append(future.result())
         return tuple(sorted(result, key=lambda c: (c.status != "ready", -c.score, str(c.root))))
 
@@ -556,10 +612,14 @@ class Engine:
         support = snapshot(repo.root, support_paths)
         attributes = self.attributes(repo.root, patch, filters=repo.filter_drivers)
         status, diagnostics = self.checks(repo.root, patch, repo.filter_drivers)
+        if status == "applied":
+            raise AlreadyApplied(diagnostics)
         if status != "ready":
             hint = eol_hint(patch, before) if status == "conflict" else ""
             raise PatchError(diagnostics + (f"\n{hint}" if hint else ""))
-        with tempfile.TemporaryDirectory(prefix="patch2repo-preview-") as directory:
+        with tempfile.TemporaryDirectory(
+            prefix="patch2repo-preview-", ignore_cleanup_errors=True
+        ) as directory:
             sandbox = Path(directory).resolve()
             for file in (*before, *support):
                 if file.content is not None:
@@ -595,6 +655,95 @@ class Engine:
             raise PatchError("The patch produces no working-file changes.")
         dirty = self.local_changes(repo, before)
         return Review(patch, repo, before, after, diagnostics, attributes, dirty)
+
+    def pick_up(self, folder: Path, patch: Patch) -> tuple[Review, CommitPlan, bool]:
+        """The review of a patch that is already in the working files, to commit it later.
+
+        Also tells whether the last commit already contains the patch. The state before
+        the patch is rebuilt in a temporary folder, and the repository is never written."""
+        repo = self.repo_state(folder)
+        validate_boundaries(repo, patch.paths)
+        self.validate_inventory(patch, repo.root)
+        paths = patch.paths
+        after = snapshot(repo.root, paths)
+        support_paths = tuple(p for p in attribute_paths(paths) if p not in set(paths))
+        validate_boundaries(repo, support_paths)
+        support = snapshot(repo.root, support_paths)
+        attributes = self.attributes(repo.root, patch, filters=repo.filter_drivers)
+        status, diagnostics = self.checks(repo.root, patch, repo.filter_drivers)
+        if status != "applied":
+            raise PatchError("The patch is not applied in this repository.")
+        with tempfile.TemporaryDirectory(
+            prefix="patch2repo-pick-up-", ignore_cleanup_errors=True
+        ) as directory:
+            sandbox = Path(directory).resolve()
+            for file in (*after, *support):
+                if file.content is not None:
+                    target = sandbox / file.path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(file.content)
+                    target.chmod(file.mode)
+            self.git.apply(
+                sandbox,
+                patch.data,
+                "--reverse",
+                sandbox=True,
+                git_dir=repo.git_dir,
+                filters=repo.filter_drivers,
+                attributes_file=repo.attributes_file,
+            ).require()
+            before = snapshot(sandbox, paths)
+            dirty = self._differs_from_head(repo, sandbox, before)
+        if self.repo_state(repo.root) != repo or snapshot(repo.root, paths) != after:
+            raise PatchError("Repository changed during the check. Run Check again.")
+        review = Review(patch, repo, before, after, diagnostics, attributes, dirty)
+        return review, self.commit_plan(review), self._in_last_commit(repo, patch)
+
+    def _in_last_commit(self, repo: RepoState, patch: Patch) -> bool:
+        if not repo.head:
+            return False
+        with tempfile.TemporaryDirectory(
+            prefix="patch2repo-index-", ignore_cleanup_errors=True
+        ) as directory:
+            env = {"GIT_INDEX_FILE": str(Path(directory) / "index")}
+            self.git.run(repo.root, "read-tree", "HEAD", extra_env=env).require()
+            check = ("apply", "--cached", "--check", "--reverse", "-p1", "-")
+            return self.git.run(repo.root, *check, data=patch.data, extra_env=env).code == 0
+
+    def _differs_from_head(self, repo: RepoState, sandbox: Path, states) -> tuple[str, ...]:
+        """Paths that had other uncommitted edits when the patch was applied."""
+        committed: dict[str, str] = {}
+        if repo.head:
+            for chunk in _chunks([state.path for state in states]):
+                listing = self.git.run(
+                    repo.root, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", *chunk
+                ).require()
+                for entry in listing.stdout.split(b"\0"):
+                    if entry:
+                        info, path = entry.split(b"\t", 1)
+                        oid = info.split()[2].decode()
+                        committed[path.decode("utf-8", "surrogateescape")] = oid
+        found = []
+        for state in states:
+            oid = ""
+            if state.content is not None:
+                route = (f"--git-dir={repo.git_dir}", f"--work-tree={sandbox}")
+                if repo.attributes_file is not None:
+                    route += ("-c", f"core.attributesFile={repo.attributes_file}")
+                result = self.git.run(
+                    sandbox,
+                    *route,
+                    "-c",
+                    "core.safecrlf=false",
+                    "hash-object",
+                    f"--path={state.path}",
+                    "--stdin",
+                    data=state.content,
+                ).require()
+                oid = result.stdout.decode().strip()
+            if oid != committed.get(state.path, ""):
+                found.append(state.path)
+        return tuple(found)
 
     def rebuild(self, review: Review, index: int, content: bytes) -> Patch:
         """Return the patch with one file's section regenerated so it produces content.
@@ -752,6 +901,18 @@ class Engine:
             problem,
         )
 
+    def _run_unlocked(self, root: Path, *args, **options):
+        """Run a command again while another program holds the index lock.
+
+        Git takes the lock before it changes anything, so nothing runs twice."""
+        deadline = time.monotonic() + LOCK_WAIT
+        while True:
+            result = self.git.run(root, *args, **options)
+            locked = result.code and re.search(r"index\.lock'?: File exists", result.detail)
+            if not locked or time.monotonic() > deadline:
+                return result
+            time.sleep(0.1)
+
     def commit(self, review: Review, message: str, accepted: CommitPlan) -> Committed:
         """Commit only the review's files, as accepted by the user, with git commit."""
         text = commit_message(message)
@@ -768,7 +929,7 @@ class Engine:
             root = plan.root
             added = plan.untracked
             if added:
-                self.git.run(
+                self._run_unlocked(
                     root,
                     "--literal-pathspecs",
                     "add",
@@ -780,7 +941,7 @@ class Engine:
             with tempfile.TemporaryDirectory(prefix="patch2repo-commit-") as folder:
                 message_file = Path(folder) / "message.txt"
                 message_file.write_bytes(text.encode("utf-8"))
-                result = self.git.run(
+                result = self._run_unlocked(
                     root,
                     "--literal-pathspecs",
                     "-c",
@@ -884,18 +1045,14 @@ class Engine:
             os.fsync(stream.fileno())
         return path
 
-    def apply(self, review: Review) -> Applied:
+    def apply(self, review: Review, known: dict[str, tuple[str, int]] | None = None) -> Applied:
         with repository_lock(self.data_dir, review.repo.root):
             fresh = self.review(review.repo.root, review.patch)
-            if (
-                fresh.repo != review.repo
-                or fresh.before != review.before
-                or fresh.after != review.after
-                or fresh.attribute_digest != review.attribute_digest
-            ):
-                raise ApplyError(
-                    "The repository changed since review. Run Check and review the new result."
+            if not still_reviewed(review, fresh, known):
+                raise Outdated(
+                    "The files changed since your review. Nothing was applied. Review the new result."
                 )
+            review = fresh
             try:
                 backup = self._backup(review)
             except OSError as exc:
@@ -917,7 +1074,7 @@ class Engine:
                     f"Pre-apply validation failed. Nothing was applied: {exc}", backup
                 ) from exc
             if changed:
-                raise ApplyError(
+                raise Outdated(
                     "Repository changed while preparing recovery data. Nothing was applied; run Check again.",
                     backup,
                 )
@@ -940,7 +1097,7 @@ class Engine:
                 detail = result.detail
                 if not verified:
                     detail += "\nGit reported success, but the final files or repository state differ from the preview. Inspect the repository and recovery bundle."
-                return Applied(backup, detail, verified)
+                return Applied(backup, detail, verified, review)
             except ApplyError:
                 raise
             except (OSError, PatchError) as exc:

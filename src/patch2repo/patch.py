@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import cancel
+
 MAX_PATCH_BYTES = 32 * 1024 * 1024
 MAX_FILES = 2000
 
@@ -179,6 +181,7 @@ class Patch:
         binary_total = 0
         seen: dict[str, int] = {}
         for i, start in enumerate(starts):
+            cancel.check()
             end = starts[i + 1].start() if i + 1 < len(starts) else len(data)
             change = _parse_block(data[start.start() : end])
             if change.binary:

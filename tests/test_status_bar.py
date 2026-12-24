@@ -114,7 +114,7 @@ def test_closing_during_a_push_waits_and_keeps_the_animation(
     event = QCloseEvent()
     window.closeEvent(event)
     assert not event.isAccepted()
-    assert "Still working" in tab.status_label.text()
+    assert "Still writing" in tab.status_label.text()
     assert tab.status.working
     assert not window.close_tab(tab)
     qtbot.waitUntil(lambda: tab.status_label.text() == running, timeout=3000)

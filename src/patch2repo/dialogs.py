@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__, icons
-from .components import app_pixmap, icon_label, rule
+from .components import app_pixmap, icon_label, linked_options, rule
 from .desktop import DETECTED, LABELS, PRESETS, resolve_editor
 from .integration import KIND_LABELS, KINDS
 from .theme import MONO_FAMILY, C
@@ -62,13 +62,13 @@ OPTION_GROUPS = (
             (
                 "push_after_commit",
                 "Push after commit",
-                "Runs a plain git push to the branch's upstream. Never forces.",
+                "Runs a plain git push to the branch's upstream. Never forces. Needs the switch above.",
             ),
             (
                 "close_after_apply",
                 "Close when done",
-                "Closes the patch, and the window after the last one. Errors and required "
-                "to-dos keep it open.",
+                "Closes a patch once it is committed, and pushed if that is on. Errors and "
+                "required to-dos keep it open.",
             ),
             (
                 "copy_commit_on_apply",
@@ -208,6 +208,7 @@ class SettingsDialog(QDialog):
                 hint.setContentsMargins(24, 0, 0, 4)
                 layout.addWidget(hint)
                 self.options[key] = box
+                box.toggled.connect(lambda on, key=key: self._link_options(key, on))
         layout.addStretch()
         self.pages.addTab(commit, icons.icon("commit"), "Commit")
 
@@ -289,6 +290,11 @@ class SettingsDialog(QDialog):
         if page in PAGES:
             self.pages.setCurrentIndex(PAGES.index(page))
         self._editor_selected()
+
+    def _link_options(self, key: str, on: bool):
+        current = {name: box.isChecked() for name, box in self.options.items()}
+        for name, state in linked_options(key, on, current).items():
+            self.options[name].setChecked(state)
 
     def _choose_git(self):
         path, _ = QFileDialog.getOpenFileName(

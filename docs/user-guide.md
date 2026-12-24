@@ -134,6 +134,8 @@ A commit contains only the files of that patch, including deletions and new file
 
 A commit is refused while HEAD is detached, during a merge or rebase, or when Git does not know your name and email yet. If the files already match the last commit, for example because you committed them in another client, nothing is committed. Commit hooks run as usual; when a hook rejects the commit, files Patch2Repo marked for adding are unmarked again.
 
+When you open a patch that is already in your files, Patch2Repo checks whether the last commit contains it. If not, the tab opens ready to commit.
+
 **Push** sends the branch to its upstream with a plain `git push`. Patch2Repo never forces a push and never creates an upstream. A branch without one has to be published once from your Git client. When the remote has commits you do not have, the push stops and your commit stays local. Click **Push** to retry a failed push.
 
 ### Status bar
@@ -142,7 +144,7 @@ The bar at the bottom of the window says what happened last: green for an action
 
 Once you click Apply, the right side of the bar lists **Apply**, **Commit** and **Push** with a check for every finished step. Push is left out when the branch has no upstream and **Push after commit** is off. The list is hidden in narrow windows.
 
-The window and the patch cannot be closed while a step is running. After the last step, the bar tells you when you can close the window. Git's credential helper handles sign-in; Git Credential Manager may show its sign-in window the first time.
+You can close a tab or the window at any time while Patch2Repo only reads files or checks repositories. During an apply, a commit, a push or while an edit is saved into the patch, closing has to wait. After the last step, the bar tells you when you can close the window. Git's credential helper handles sign-in; Git Credential Manager may show its sign-in window the first time.
 
 The menu next to the main button has four switches, also in **Settings → Commit**. All are off at first:
 
@@ -150,18 +152,18 @@ The menu next to the main button has four switches, also in **Settings → Commi
 | --- | --- |
 | Confirm when all files are reviewed | Ticks the review box once every change was on screen |
 | Commit after apply | The main button applies and commits |
-| Push after commit | Pushes right after each commit |
-| Close when done | Closes the patch's tab when its last step succeeded, and the window when no patches are left |
+| Push after commit | Pushes right after each commit. Needs Commit after apply, so the two switches change together |
+| Close when done | Closes the patch's tab once it is committed, and pushed if that is on. The window closes when no patches are left |
 
-Errors, refused commits and failed pushes always keep the tab open. So does a required to-do item from the report. When a bundle has several patches, only its last open tab stays for the reminder.
+Errors, refused commits, failed pushes and patches without a commit always keep the tab open. So does a required to-do item from the report. When a bundle has several patches, only its last open tab stays for the reminder.
 
 ## Several patches at once
 
 With two or more tabs open, **Apply all** and **Commit all** appear in the header.
 
-**Apply all** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>) applies every patch whose review you confirmed, in tab order, and commits or pushes each one too when those switches are on. It stops at the first problem and tells you where. A patch whose files were changed by an earlier one in the same run is skipped and needs a new review.
+**Apply all** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>) applies every patch whose review you confirmed, in tab order, and commits or pushes each one too when those switches are on. It stops at the first problem and tells you where. Patches for the same repository keep their review when only the earlier ones changed their files.
 
-**Commit all** commits every applied patch with its own message, across all repositories, in tab order. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> does this when nothing is left to apply.
+**Commit all** commits every applied patch with its own message, across all repositories, in tab order. It also pushes each one when **Push after commit** is on. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> does this when nothing is left to apply.
 
 ## Recovery copies
 

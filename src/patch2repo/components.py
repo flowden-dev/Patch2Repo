@@ -94,6 +94,15 @@ _NAMED = {
 }
 
 
+def linked_options(key: str, value: bool, options) -> dict[str, bool]:
+    """Pushing needs a commit, so the two switches never contradict each other."""
+    if key == "push_after_commit" and value and not options.get("commit_after_apply"):
+        return {"commit_after_apply": True}
+    if key == "commit_after_apply" and not value and options.get("push_after_commit"):
+        return {"push_after_commit": False}
+    return {}
+
+
 def primary_text(commit: bool, push: bool) -> str:
     """The label of the main button before a patch with a commit message is applied."""
     if not commit:

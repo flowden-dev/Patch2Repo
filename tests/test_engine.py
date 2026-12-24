@@ -1,10 +1,14 @@
 import json
+import os
+import threading
+import time
 import zipfile
 
 import pytest
 from conftest import run
 
-from patch2repo.engine import ApplyError
+from patch2repo import cancel
+from patch2repo.engine import ApplyError, Outdated
 from patch2repo.patch import Patch, PatchError
 from patch2repo.storage import repository_lock
 
@@ -33,17 +37,91 @@ def test_preview_and_apply_preserve_index_history_and_local_edits(engine, repo, 
 def test_stale_review_cannot_apply_even_when_context_still_matches(engine, repo, patch):
     review = engine.review(repo, patch)
     (repo / "hello.cpp").write_bytes(review.before[0].content + b"// external edit\n")
-    with pytest.raises(ApplyError, match="changed since review"):
+    with pytest.raises(ApplyError, match="changed since your review"):
         engine.apply(review)
     assert b"return 1" in (repo / "hello.cpp").read_bytes()
 
 
-def test_index_change_invalidates_review(engine, repo, patch):
+def test_unrelated_git_activity_keeps_the_review(engine, repo, patch):
     review = engine.review(repo, patch)
     (repo / "other.txt").write_text("stage elsewhere")
     run(repo, "add", "other.txt")
-    with pytest.raises(ApplyError, match="changed since review"):
+    run(repo, "commit", "-qm", "elsewhere")
+    os.utime(repo / "hello.cpp")
+    run(repo, "update-index", "--refresh")
+    outcome = engine.apply(review)
+    assert outcome.verified
+    assert outcome.review.repo.head == run(repo, "rev-parse", "HEAD")
+
+
+def test_branch_change_invalidates_review(engine, repo, patch):
+    review = engine.review(repo, patch)
+    run(repo, "checkout", "-qb", "other")
+    with pytest.raises(Outdated):
         engine.apply(review)
+    assert b"return 1" in (repo / "hello.cpp").read_bytes()
+
+
+def test_review_covers_only_known_changes(engine, repo, patch):
+    review = engine.review(repo, patch)
+    (repo / "hello.cpp").write_bytes(review.before[0].content + b"// another patch\n")
+    now = engine.review(repo, patch).before[0]
+    with pytest.raises(Outdated):
+        engine.apply(review, {"hello.cpp": ("0" * 64, now.mode)})
+    outcome = engine.apply(review, {"hello.cpp": (now.digest, now.mode)})
+    assert outcome.verified
+    assert (repo / "hello.cpp").read_bytes().endswith(b"// another patch\n")
+    assert b"return 2" in (repo / "hello.cpp").read_bytes()
+
+
+def test_scan_skips_repositories_without_the_file(engine, repo, patch, tmp_path, monkeypatch):
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    run(other, "init", "-q")
+    monkeypatch.setattr(engine, "repo_state", lambda folder: pytest.fail("Git was started"))
+    found = engine.probe(other, patch)
+    assert found.status == "conflict"
+    assert "hello.cpp" in found.reason
+
+
+def test_short_index_lock_is_waited_for(engine, repo, patch, monkeypatch):
+    lock = repo / ".git" / "index.lock"
+    lock.touch()
+    threading.Timer(0.3, lock.unlink).start()
+    review = engine.review(repo, patch)
+    engine.apply(review)
+    plan = engine.commit_plan(review)
+    monkeypatch.setattr(engine, "commit_plan", lambda _: plan)
+    lock.touch()
+    threading.Timer(0.3, lock.unlink).start()
+    engine.commit(review, "Return two", plan)
+    assert run(repo, "log", "-1", "--format=%s").strip() == b"Return two"
+    monkeypatch.setattr("patch2repo.engine.LOCK_WAIT", 0.1)
+    lock.touch()
+    with pytest.raises(PatchError, match="Another program is using"):
+        engine.repo_state(repo)
+
+
+def test_cancelled_work_ends_its_git_process(engine, repo):
+    token = cancel.Token()
+    outcome = []
+
+    def work():
+        cancel.current.set(token)
+        try:
+            engine.git.run(repo, "-c", "alias.pause=!sleep 8", "pause")
+        except cancel.Cancelled:
+            outcome.append("cancelled")
+
+    thread = threading.Thread(target=work)
+    started = time.monotonic()
+    thread.start()
+    while not token._processes and time.monotonic() < started + 5:
+        time.sleep(0.01)
+    token.cancel()
+    thread.join(6)
+    assert outcome == ["cancelled"]
+    assert time.monotonic() - started < 6
 
 
 def test_changed_source_patch_does_not_change_snapshot(engine, repo, patch, tmp_path):

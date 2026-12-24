@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import time
 import zipfile
 from types import SimpleNamespace
 
@@ -11,6 +12,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialogButtonBox, QLabel, QMessageBox, QPushButton
 from test_ui import make_window, ready
 
+from patch2repo import cancel
+from patch2repo.engine import Engine
 from patch2repo.notes import REPORT_NAME
 from patch2repo.patch import Patch
 from patch2repo.storage import Store
@@ -178,6 +181,7 @@ def test_apply_all_then_commit_all_across_repositories(qtbot, two):
     window.next_batch_step()
     qtbot.waitUntil(lambda: all(t._applied for t in tabs) and window.idle(), timeout=15000)
     assert window._batch is None
+    assert "Not committed yet" in window.current_tab().status_label.text()
     assert window.commit_all_button.isEnabled()
     window.next_batch_step()
     qtbot.waitUntil(
@@ -199,6 +203,216 @@ def test_batch_with_commit_after_apply_closes_finished_tabs(qtbot, two):
     qtbot.waitUntil(lambda: not window.isVisible(), timeout=15000)
     assert head_message(two.alpha) == "Return two in alpha"
     assert head_message(two.beta) == "Return two in beta"
+
+
+def add_remotes(two, folder):
+    for repo in (two.alpha, two.beta):
+        bare = folder / f"{repo.name}.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        run(repo, "remote", "add", "origin", str(bare))
+        branch = run(repo, "symbolic-ref", "--short", "HEAD").decode().strip()
+        run(repo, "push", "-q", "-u", "origin", branch)
+
+
+def is_pushed(repo) -> bool:
+    clean = not run(repo, "status", "--porcelain", "--untracked-files=no").strip()
+    return clean and run(repo, "rev-parse", "HEAD") == run(repo, "rev-parse", "@{u}")
+
+
+def test_each_patch_of_a_bundle_is_committed_and_pushed(qtbot, tmp_path, two):
+    add_remotes(two, tmp_path)
+    window = open_window(qtbot, two.store, two.archive)
+    for key in ("commit_after_apply", "push_after_commit", "close_after_apply"):
+        window.set_option(key, True)
+    tabs = all_ready(qtbot, window, 2)
+    for tab in tabs:
+        window.select_tab(tab)
+        tab.ack.setChecked(True)
+        assert tab.apply_button.text().strip() == "Apply, commit and push"
+        window.primary()
+        qtbot.waitUntil(lambda t=tab: t not in window.tabs(), timeout=15000)
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=15000)
+    assert head_message(two.alpha) == "Return two in alpha"
+    assert head_message(two.beta) == "Return two in beta"
+    assert is_pushed(two.alpha)
+    assert is_pushed(two.beta)
+
+
+def series(tmp_path, place):
+    """Three patches for one repository, all made against the same commit."""
+    lines = [f"line {i}\n" for i in range(60)]
+    app = new_repo(tmp_path, "app", "".join(lines))
+    bundle = tmp_path / "series.zip"
+    names = [f"{i}-app.patch" for i in range(1, 4)]
+    with zipfile.ZipFile(bundle, "w") as archive:
+        archive.writestr(REPORT_NAME, report_html([(name, f"Part {name[0]}") for name in names]))
+        for i, name in enumerate(names):
+            changed = lines[:]
+            changed[place(i)] = f"changed {i}\nadded {i}\n"
+            archive.writestr(name, diff(app, {"main.cpp": "".join(changed)}))
+    store = Store(tmp_path / "prefs")
+    store.remember(app)
+    for key in ("commit_after_apply", "close_after_apply"):
+        store.set(key, True)
+    return app, store, bundle
+
+
+@pytest.mark.parametrize("wait", [True, False])
+def test_patches_for_one_repository_go_through_one_by_one(qtbot, tmp_path, wait):
+    (tmp_path / "no-hooks").mkdir()
+    app, store, bundle = series(tmp_path, lambda i: 5 + 20 * i)
+    window = open_window(qtbot, store, bundle)
+    tabs = all_ready(qtbot, window, 3)
+    for tab in tabs:
+        tab.ack.setChecked(True)
+    for tab in tabs:
+        window.select_tab(tab)
+        assert tab.ack.isChecked()
+        window.primary()
+        if wait:
+            qtbot.waitUntil(lambda t=tab: t not in window.tabs(), timeout=15000)
+            qtbot.waitUntil(window.idle, timeout=15000)
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=20000)
+    subjects = run(app, "log", "-3", "--format=%s").decode().split("\n")
+    assert subjects[:3] == ["Part 3", "Part 2", "Part 1"]
+    text = (app / "main.cpp").read_text()
+    assert all(f"changed {i}\n" in text for i in range(3))
+    assert not run(app, "status", "--porcelain", "--untracked-files=no").strip()
+
+
+def test_patches_for_the_same_line_say_why_they_stop(qtbot, tmp_path):
+    (tmp_path / "no-hooks").mkdir()
+    app, store, bundle = series(tmp_path, lambda i: 5)
+    window = open_window(qtbot, store, bundle)
+    first, second, _ = all_ready(qtbot, window, 3)
+    first.ack.setChecked(True)
+    window.select_tab(first)
+    window.primary()
+    qtbot.waitUntil(lambda: first not in window.tabs() and window.idle(), timeout=15000)
+    assert "the lines it changes in main.cpp are different now" in second.status_label.text()
+    assert not second.apply_button.isEnabled()
+
+
+def test_edit_from_outside_needs_a_new_review(qtbot, tmp_path, repo, patch):
+    window = make_window(qtbot, tmp_path, repo, patch)
+    tab = ready(qtbot, window)
+    tab.ack.setChecked(True)
+    with (repo / "hello.cpp").open("ab") as stream:
+        stream.write(b"// edited elsewhere\n")
+    window.primary()
+    qtbot.waitUntil(
+        lambda: window.idle() and "review it again" in tab.status_label.text(), timeout=15000
+    )
+    assert b"return 1" in (repo / "hello.cpp").read_bytes()
+    assert not tab.ack.isChecked()
+    tab.ack.setChecked(True)
+    window.primary()
+    qtbot.waitUntil(lambda: tab.stage == "applied" and window.idle(), timeout=15000)
+    assert b"// edited elsewhere" in (repo / "hello.cpp").read_bytes()
+
+
+@pytest.fixture
+def endless_scan(monkeypatch):
+    """Repository scans that only end when they are cancelled."""
+    ended = []
+
+    def detect(self, folders, patch):
+        try:
+            while True:
+                cancel.check()
+                time.sleep(0.01)
+        except cancel.Cancelled:
+            ended.append(patch.name)
+            raise
+
+    monkeypatch.setattr(Engine, "detect", detect)
+    return ended
+
+
+def test_tab_and_window_close_during_a_scan(qtbot, two, endless_scan):
+    window = open_window(qtbot, two.store, two.archive)
+    qtbot.waitUntil(
+        lambda: window.tab_count() == 2 and all(t._job for t in window.tabs()), timeout=10000
+    )
+    first, second = window.tabs()
+    started = time.monotonic()
+    assert window.close_tab(first)
+    assert time.monotonic() - started < 0.5
+    assert window.tabs() == [second]
+    qtbot.waitUntil(lambda: endless_scan == ["02-beta.patch"] and not window._retired)
+    assert second._job is not None
+    assert window.close()
+    assert not window.isVisible()
+    assert endless_scan == ["02-beta.patch", "01-alpha.patch"]
+
+
+def test_window_closes_while_a_file_is_read(qtbot, two, monkeypatch):
+    def expand(path):
+        while True:
+            cancel.check()
+            time.sleep(0.01)
+
+    monkeypatch.setattr("patch2repo.window.expand", expand)
+    window = open_window(qtbot, two.store, two.archive)
+    qtbot.waitUntil(lambda: window._loader is not None and window._job is None)
+    assert window.close()
+    assert not window.isVisible()
+
+
+def test_queued_apply_keeps_the_window_open(qtbot, two, monkeypatch):
+    window = open_window(qtbot, two.store, two.archive)
+    first, second = all_ready(qtbot, window, 2)
+    monkeypatch.setattr(window, "may_start", lambda *args: False)
+    first.ack.setChecked(True)
+    first.apply()
+    assert first.queued_write()
+    assert not window.close()
+    assert "Still writing" in first.status_label.text()
+    assert window.close_tab(first)
+    assert window.close()
+
+
+def test_applied_bundle_can_be_reopened_and_committed(qtbot, tmp_path, two):
+    add_remotes(two, tmp_path)
+    window = open_window(qtbot, two.store, two.archive)
+    window.set_option("close_after_apply", True)
+    for tab in all_ready(qtbot, window, 2):
+        tab.ack.setChecked(True)
+    window.apply_all()
+    qtbot.waitUntil(lambda: window.idle() and all(t._applied for t in window.tabs()), timeout=15000)
+    assert window.isVisible()
+    assert window.tab_count() == 2
+    window.close()
+
+    again = open_window(qtbot, two.store, two.archive)
+    qtbot.waitUntil(
+        lambda: again.tab_count() == 2 and all(t.can_commit() for t in again.tabs()), timeout=15000
+    )
+    assert "not committed yet" in again.current_tab().status_label.text()
+    again.set_option("push_after_commit", True)
+    assert again.current_tab().apply_button.text().strip() == "Commit and push"
+    assert "2" in again.commit_all_button.text()
+    again.next_batch_step()
+    qtbot.waitUntil(lambda: not again.isVisible(), timeout=15000)
+    assert is_pushed(two.alpha)
+    assert is_pushed(two.beta)
+    assert head_message(two.beta) == "Return two in beta"
+
+
+def test_committed_patch_is_not_offered_again(qtbot, tmp_path, repo, patch):
+    (repo / "hello.cpp").write_text("int main() {\n    return 2;\n}\n")
+    run(repo, "commit", "-qam", "Return two")
+    (repo / "hello.cpp").write_text("int main() {\n    return 2;\n}\n// later edit\n")
+    window = make_window(qtbot, tmp_path, repo, patch)
+    qtbot.waitUntil(
+        lambda: (
+            window.tab_count() == 1
+            and window.idle()
+            and "Already applied and committed" in window.current_tab().status_label.text()
+        ),
+        timeout=10000,
+    )
+    assert not window.current_tab().can_commit()
 
 
 def test_other_tab_on_same_repository_keeps_its_review(qtbot, tmp_path, repo):
@@ -295,8 +509,11 @@ def test_writes_wait_for_other_jobs_on_the_same_repository(tmp_path):
         ([tab(("write", root))], "local", "", True),
         ([tab(None)], "write", root, True),
     ):
-        host = SimpleNamespace(_job=None, tabs=lambda others=others: others)
+        host = SimpleNamespace(_job=None, _retired={}, tabs=lambda others=others: others)
         assert MainWindow.may_start(host, object(), kind, target) is allowed
+    ending = SimpleNamespace(_job=None, _retired={1: ("read", root)}, tabs=lambda: [])
+    assert not MainWindow.may_start(ending, object(), "write", root)
+    assert MainWindow.may_start(ending, object(), "read", root)
     busy = SimpleNamespace(_job=object(), tabs=lambda: [])
     assert not MainWindow.may_start(busy, object(), "read", root)
 

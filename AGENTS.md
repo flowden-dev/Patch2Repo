@@ -8,7 +8,8 @@ Required invariants:
 - Apply never stages or commits. Commit and push run only on a user action, commit
   only the patch's paths and never reset, stash, fetch, amend, force or set upstreams
 - Never partially apply or auto-reverse
-- Compare the exact immutable patch and before/after files the user reviewed
+- Compare the exact immutable patch and before/after files the user reviewed; the only accepted
+  difference is a file exactly as an earlier patch applied from the same window left it
 - Never apply after stale review, failed checks or unresolved ambiguity
 - Apply always needs a user action; the review box is ticked automatically only when the
   user turned that on and every file is reviewed
@@ -28,7 +29,8 @@ Required invariants:
 - The code-patcher skill (github.com/flowden-dev/skills) writes the ZIP layout and report format
   that `sources.py` and `notes.py` read; keep reading reports from its published versions
 - Formatted Markdown never hides a source change, loads nothing remote and is never written back
-- Render jobs never block controls; stale results are dropped and jobs finish before close
+- Render jobs never block controls; stale results are dropped
+- Closing cancels reads through `cancel.py`; work that writes always finishes first (`vital`)
 
 Run `python -m ruff check .`, `python -m ruff format --check .`, and
 `python -m pytest -q`. Use `QT_QPA_PLATFORM=offscreen` on headless systems.

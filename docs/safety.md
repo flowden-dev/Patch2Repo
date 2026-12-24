@@ -95,10 +95,19 @@ installations and repositories.
 
 ## Concurrency and failure
 
-Snapshots are immutable bytes. Review and Apply compare affected file content and
-modes, HEAD, branch, repository location, index/configuration digests and effective
-attributes. The engine rechecks
-again after saving recovery data, immediately before invoking Git.
+Snapshots are immutable bytes. Apply checks the patch again and compares the affected
+files' content and modes, the resulting files, the branch, the repository location and the
+effective attributes with the review. Commits, staged files and index refreshes by other
+programs do not matter as long as the affected files are the same. When another program holds
+Git's index lock, checks and commits wait up to three seconds before they give up.
+
+A file may also differ from the review when it is exactly as an earlier patch, reviewed and
+applied in the same window, left it. The patch then still has to apply in full, and Git
+accepts moved lines but no changed context. Any other difference stops the apply and asks
+for a new review.
+
+The engine checks the files, HEAD, branch, staged content, configuration and attributes
+once more after saving recovery data, immediately before invoking Git.
 The UI separately verifies the selected repository matches the review's root,
 including when Apply is invoked through a shortcut. Changing repositories during
 draft editing discards the old review while preserving the draft itself.
@@ -109,6 +118,9 @@ external writer, process termination and storage failure means an absolute
 transaction/zero-conflict guarantee would be misleading. A final mismatch is
 reported and recovery copies remain available; the tool never automatically
 rolls back over newer edits.
+
+Closing a tab or the window cancels reads and ends their Git processes. Work that writes,
+including the steps between an apply and its commit or push, is never cancelled.
 
 A successful apply is verified against the preview and repository identity/index.
 This verifies the expected working-file transformation, not program correctness.

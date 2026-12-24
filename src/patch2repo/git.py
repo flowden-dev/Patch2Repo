@@ -9,6 +9,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import cancel
 from .patch import PatchError
 
 MAX_OUTPUT = 8 * 1024 * 1024
@@ -116,19 +117,24 @@ class Git:
             *args,
         ]
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        cancel.check()
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             try:
-                process = subprocess.run(
+                with subprocess.Popen(
                     command,
                     cwd=cwd,
-                    input=data,
+                    stdin=subprocess.PIPE if data is not None else None,
                     stdout=out,
                     stderr=err,
                     env={**environment(prompts), **(extra_env or {})},
-                    timeout=timeout,
                     creationflags=flags,
-                    check=False,
-                )
+                ) as process:
+                    try:
+                        with cancel.watch(process):
+                            process.communicate(data, timeout=timeout)
+                    except BaseException:
+                        process.kill()
+                        raise
             except subprocess.TimeoutExpired as exc:
                 raise GitError(
                     f"Git timed out after {timeout} seconds. If this happened during Apply, inspect "
@@ -136,6 +142,7 @@ class Git:
                 ) from exc
             except OSError as exc:
                 raise GitError(f"Git could not start: {exc}") from exc
+            cancel.check()
             out.seek(0)
             err.seek(0)
             stdout, stderr = out.read(max_output + 1), err.read(MAX_OUTPUT + 1)

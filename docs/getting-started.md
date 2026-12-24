@@ -23,10 +23,12 @@ Open **Settings** (the sliders icon at the top right) and go to **Commit**. Ever
 | --- | --- |
 | Confirm when all files are reviewed | Ticks the review box after the last change |
 | Commit after apply | Commits with the message that came with the patch |
-| Push after commit | Pushes the branch |
-| Close when done | Closes the patch, then the window after the last patch |
+| Push after commit | Pushes the branch. Also turns on the commit |
+| Close when done | Closes each patch once it is committed and pushed, then the window |
 
-The main button now reads **Apply, commit and push**. The arrow next to it opens the same switches, so you can turn one off for a single patch.
+The main button now reads **Apply, commit and push**. The arrow next to it opens the same switches. A change there stays until you change it back.
+
+If the button says **Apply patch**, one click will not commit anything. Turn on **Commit after apply**, or check that the **Commit** tab has a message.
 
 A push needs a branch that is already on the server. Publish a new branch once from your Git client or with `git push -u origin <branch>`.
 
@@ -63,6 +65,12 @@ A patch with a single change counts as reviewed as soon as it is shown, so the m
 ### Several patches in one ZIP
 
 Each patch gets a tab. **Next change** continues into the next tab, so you can review the whole ZIP without touching the tabs. Then click **Apply all** at the top. It follows the same switches: with commit and push on, every patch is applied, committed and pushed in order. It stops at the first problem.
+
+You can also go through the tabs one by one and click the main button in each. Every patch then gets its own commit and push. You don't have to wait in between, even if the patches are for the same repository: the next one starts when the one before is done.
+
+### Applied but not committed
+
+If you closed a patch before the commit, open the same patch or ZIP again. Patch2Repo sees that the changes are already in your files and offers **Commit** or **Commit and push**. For several patches, click **Commit all**.
 
 ### Markdown files
 

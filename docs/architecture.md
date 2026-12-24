@@ -32,9 +32,10 @@ flowchart LR
    filter commands during trial writes, including filters introduced by the patch.
 5. Display aligned code panes, syntax, intraline changes and metadata. A patch
    draft edit invalidates previous review and requires another check.
-6. On Apply, take an application lock, repeat validation and compare the fresh
-   repository identity, index/configuration, effective attributes and affected
-   file bytes with the reviewed state.
+6. On Apply, take an application lock, repeat validation and let `still_reviewed`
+   compare the fresh check with the reviewed one: location, branch, effective
+   attributes and file bytes. Files may also be as an earlier patch from this window
+   left them. The fresh check is then what gets applied, verified and committed.
    The UI also requires the selected repository to equal the reviewed root;
    every target change invalidates the preview, including while editing a draft.
 7. Save a recovery bundle before invoking Git. Apply without staging or commits;
@@ -57,6 +58,7 @@ flowchart LR
 | `patch.py` | Immutable patch, strict paths, supported format inventory |
 | `binary.py` | Bounded validation of Git binary payloads |
 | `git.py` | Git discovery, shell-free processes, environment, timeouts |
+| `cancel.py` | Cancellation of reads and their Git processes |
 | `engine.py` | Checks, sandbox preview, repository detection, guarded apply, commit and push |
 | `notes.py` | Delivery report and format-patch commit message parsing |
 | `storage.py` | SQLite preferences/history, legacy import, recovery data |
@@ -98,11 +100,27 @@ A waiting job starts as soon as the blocking job finishes. Window-wide jobs (Git
 discovery, saving settings, Explorer integration) pause all tab jobs.
 
 After a tab writes to a repository, every other tab with a review of that
-repository checks again. When the new preview has the same bytes, the review marks
-and confirmation stay; otherwise the review starts over. Tabs that found no fitting
+repository checks again. The window remembers the files each applied patch produced
+(`remember_states`). When every file is as reviewed or as remembered, the review marks
+and confirmation stay; otherwise the review starts over. An Apply that was clicked
+earlier waits in the tab and runs the same comparison inside the engine, so it needs no
+second click. Tabs that found no fitting
 repository scan again, which is how a numbered part becomes ready after the part
 before it is applied. Batch apply and batch commit call the same tab methods one
 after another and wait for each tab's whole apply, commit and push chain.
+
+## Closing during work
+
+Every `Job` carries a `cancel.Token`. Its thread publishes the token in a context variable,
+`Git.run` registers its process there, and loops over files call `cancel.check()`.
+Cancelling kills the processes and raises `Cancelled`, which derives from `BaseException` so
+error handlers do not swallow it. `ReviewTab.must_finish` tells whether work is vital. If not,
+the window detaches the job (`_retire`), closes the tab at once and keeps writes to that
+repository waiting until the job has ended. A queued apply keeps the window open, because it
+would be lost otherwise.
+
+`_missing_file` answers a scan without starting Git when a changed file exists in the
+repository under neither of its names.
 
 ## Review flow in a tab
 
@@ -196,9 +214,19 @@ must run for both horizontal and vertical movement. Clamping the shorter pane
 does not feed its value back into the longer pane.
 
 The confirm, commit, push and close options are persisted immediately and roll back on save
-failure. Close when done removes a tab only after its whole chain succeeded and the
+failure. Push needs a commit, so `linked_options` switches the two together. Close when
+done removes a tab only when the patch is committed, and pushed if that is on, and the
 tab is idle, and closes the window only when no tabs or loads remain. The last open
 patch of a report with required to-do items stays open to show them.
+
+## Patches that are already applied
+
+`Engine.review` raises `AlreadyApplied` when only the reverse check succeeds. The tab then
+calls `Engine.pick_up`, which copies the current files to a temporary folder, reverses the
+patch there and returns a normal review plus its commit plan. It compares the rebuilt files
+with HEAD to find edits from before the patch. A temporary index loaded from HEAD shows
+whether the last commit already contains the patch; if so, there is nothing to offer. The
+repository, its index and its object store are only read.
 
 ## Change overview and counts
 

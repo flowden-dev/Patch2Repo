@@ -192,7 +192,7 @@ def test_changed_conversion_context_blocks_stale_review(engine, repo, change):
         run(repo, "config", "core.autocrlf", "true")
     else:
         (repo / ".git/info/attributes").write_text("*.txt text eol=crlf\n")
-    with pytest.raises(ApplyError, match="changed since review"):
+    with pytest.raises(ApplyError, match="changed since your review"):
         engine.apply(review)
     assert not (repo / "new.txt").exists()
 

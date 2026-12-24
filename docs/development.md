@@ -126,12 +126,22 @@ Open a patch with a README that has images, tables and badges. Compare the forma
 100% and 150% scaling, switch to Raw text and back in the middle of the review, then edit the
 file and confirm the preview follows the cursor.
 
+Open a ZIP with patches for two repositories and click the main button in each tab. Both
+must be committed and pushed. Repeat with Commit after apply off, close the window after the
+apply, open the ZIP again and finish with Commit all.
+
+Open a ZIP with three patches for one repository. Click the main button in each tab without
+waiting, with the repository open in Visual Studio. All three must be committed in order.
+
+Close a tab and then the window while a large ZIP is loading and while repositories are
+scanned. Both must close at once, and no `git.exe` may stay in Task Manager.
+
 Push to a real remote and watch the bar at the bottom and the main button: both must keep
 moving until the push is done. Try to close the window during the push.
 
-Toggle Close when done, restart and confirm it is remembered. A verified
-apply (and commit, when Commit after apply is on) closes the tab when enabled; a
-failed check, apply, commit or push must remain visible. The window closes only
+Toggle Close when done, restart and confirm it is remembered. The tab must close
+only after the commit, and after the push when Push after commit is on. An applied patch
+without a commit and a failed check, apply, commit or push must remain visible. The window closes only
 when the last tab closes this way.
 
 ### Change overview acceptance

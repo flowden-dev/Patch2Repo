@@ -10,6 +10,7 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from . import cancel
 from . import notes as patch_notes
 from .engine import is_link
 from .notes import MAX_REPORT_BYTES, REPORT_NAME, Notes
@@ -128,6 +129,7 @@ def _from_folder(folder: Path) -> Expanded:
             warnings.append(f"Skipped {current}: {exc.strerror or exc}")
             continue
         for entry in entries:
+            cancel.check()
             visited += 1
             if visited > MAX_FOLDER_ENTRIES:
                 warnings.append(
@@ -171,6 +173,7 @@ def _from_folder(folder: Path) -> Expanded:
         paths.extend(_ordered([str(p) for p in group], report))
     sources = []
     for path in _limit(paths, warnings, str(folder)):
+        cancel.check()
         try:
             sources.append(read_patch_file(Path(path)))
         except PatchError as exc:
@@ -259,6 +262,7 @@ def _from_archive(path: Path) -> Expanded:
         sources = []
         names = _limit([name for name, _ in ordered], warnings, path.name)
         for name, report in ordered:
+            cancel.check()
             if name not in names:
                 continue
             short = PurePosixPath(name).name
