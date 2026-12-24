@@ -6,7 +6,7 @@ import logging
 from collections import deque
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QSignalBlocker, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QByteArray, QEvent, QSignalBlocker, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
@@ -40,7 +40,7 @@ from .integration import (
 )
 from .review import TAB_COMMIT, TAB_COMPARE, TAB_LOG, TAB_NOTES, TAB_SOURCE, Job, ReviewTab
 from .review import same_root as _same_root
-from .sources import Expanded, expand, natural_key
+from .sources import Expanded, expand, is_patch_name, natural_key
 from .storage import Store, path_key
 from .theme import RESOURCES, C, code_family
 
@@ -90,12 +90,18 @@ KEYS = {
 }
 READY = "Ready. Open patches, drop them here, or right-click one in Explorer."
 STILL_WORKING = "Still writing your changes. You can close this as soon as it is done."
+WATCH_INTERVAL = 1500
 OPTIONS = (
     ("confirm_when_reviewed", "Confirm when all files are reviewed", False),
     ("commit_after_apply", "Commit after apply", False),
     ("push_after_commit", "Push after commit", False),
     ("close_after_apply", "Close when done", False),
 )
+
+
+def short_name(name: str) -> str:
+    stem = Path(name).stem
+    return stem if stem and is_patch_name(name) else name
 
 
 class MainWindow(QMainWindow):
@@ -117,6 +123,7 @@ class MainWindow(QMainWindow):
         self.raw_markdown = False
         self._closing_done = False
         self._options = {key: store.get(key, default) is True for key, _, default in OPTIONS}
+        self._elsewhere = self._read_elsewhere()
         self.setWindowTitle(APP_NAME)
         icon = QIcon(str(RESOURCES / "app.ico"))
         icon.addFile(str(RESOURCES / "app.svg"))
@@ -130,6 +137,10 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(QByteArray.fromBase64(geometry.encode()))
         self._update_empty_state()
         self._update_chrome()
+        self._watch = QTimer(self)
+        self._watch.setInterval(WATCH_INTERVAL)
+        self._watch.timeout.connect(self._look_outside)
+        self._watch.start()
         QTimer.singleShot(0, lambda: self._initialize(initial))
 
     # construction
@@ -144,6 +155,12 @@ class MainWindow(QMainWindow):
             action.toggled.connect(lambda checked, key=key: self.set_option(key, checked))
             self.options_menu.addAction(action)
             self._option_actions[key] = action
+        self.options_menu.addSeparator()
+        self._elsewhere_action = QAction("Only apply here", self)
+        self._elsewhere_action.setCheckable(True)
+        self._elsewhere_action.triggered.connect(self._toggle_elsewhere)
+        self.options_menu.addAction(self._elsewhere_action)
+        self.options_menu.aboutToShow.connect(self._update_elsewhere_action)
         self.options_menu.addSeparator()
         more = self.options_menu.addAction(icons.icon("sliders"), "More in Settings…")
         more.triggered.connect(lambda: self.settings("Commit"))
@@ -222,8 +239,12 @@ class MainWindow(QMainWindow):
         self.commit_all_button = QPushButton(icons.icon("commit", "signal"), " Commit all")
         self.commit_all_button.setObjectName("batch")
         self.commit_all_button.clicked.connect(self.commit_all)
+        self.push_all_button = QPushButton(icons.icon("upload", "signal"), " Push all")
+        self.push_all_button.setObjectName("batch")
+        self.push_all_button.clicked.connect(self.push_all)
         row.addWidget(self.apply_all_button)
         row.addWidget(self.commit_all_button)
+        row.addWidget(self.push_all_button)
         self.open_button = self._tool(
             "folder-open",
             f"Open patches or a ZIP bundle · {KEYS['open']}",
@@ -333,6 +354,7 @@ class MainWindow(QMainWindow):
         self._action(menu, "Next step: apply, commit or push", KEYS["apply"], self.primary, "bolt")
         self._action(menu, "Apply all reviewed patches", None, self.apply_all, "layers")
         self._action(menu, "Commit all applied patches", None, self.commit_all, "commit")
+        self._action(menu, "Push all committed patches", None, self.push_all, "upload")
         self._action(menu, "Open recovery copies", None, self.open_backups, "lifebuoy")
         menu.addSeparator()
         self._action(menu, "Settings…", KEYS["settings"], lambda: self.settings(), "sliders")
@@ -398,7 +420,7 @@ class MainWindow(QMainWindow):
         tab = ReviewTab(self, source)
         self.stack.addWidget(tab)
         with QSignalBlocker(self.tab_bar):
-            index = self.tab_bar.addTab(source.name)
+            index = self.tab_bar.addTab(short_name(source.name))
             self.tab_bar.setTabData(index, tab)
         if self.tab_bar.currentIndex() == index:
             self._current_changed(index)
@@ -414,7 +436,7 @@ class MainWindow(QMainWindow):
             return
         name, tone, words = tab.state()
         self.tab_bar.setTabIcon(index, icons.icon(name, tone, None))
-        self.tab_bar.setTabText(index, tab.title())
+        self.tab_bar.setTabText(index, short_name(tab.title()))
         target = tab.target()
         self.tab_bar.setTabToolTip(
             index,
@@ -450,10 +472,17 @@ class MainWindow(QMainWindow):
         tabs = self.tabs()
         several = len(tabs) > 1
         ready = sum(t.ready_to_apply() for t in tabs)
-        commits = sum(t.can_commit() for t in tabs)
+        commits = sum(t.offers_commit() for t in tabs)
+        pushes = [t.title() for t in tabs if t.can_push()]
         running = self._batch is not None
-        self.apply_all_button.setVisible(several)
-        self.commit_all_button.setVisible(several)
+        self.apply_all_button.setVisible(several and any(t.stage == "review" for t in tabs))
+        self.commit_all_button.setVisible(several and bool(commits))
+        self.push_all_button.setVisible(several and bool(pushes))
+        self.push_all_button.setText(f" Push all  {len(pushes)}")
+        self.push_all_button.setEnabled(bool(pushes) and not running)
+        self.push_all_button.setToolTip(
+            f"Push every committed patch · {KEYS['apply_all']}\n" + "\n".join(pushes[:10])
+        )
         self.apply_all_button.setText(f" Apply all  {ready}" if ready else " Apply all")
         self.commit_all_button.setText(f" Commit all  {commits}" if commits else " Commit all")
         self.apply_all_button.setEnabled(bool(ready) and not running)
@@ -464,8 +493,14 @@ class MainWindow(QMainWindow):
             steps = (
                 "Apply, commit and push" if self.option("push_after_commit") else "Apply and commit"
             )
+        only = [t.title() for t in tabs if t.ready_to_apply() and t.commits_elsewhere()]
         self.apply_all_button.setToolTip(
             f"{steps} every reviewed patch in tab order · {KEYS['apply_all']}"
+            + (
+                "\nOnly applied: " + ", ".join(only[:10])
+                if only and self.option("commit_after_apply")
+                else ""
+            )
             + ("\n" + "\n".join(ready_names[:10]) if ready_names else "")
         )
         self.commit_all_button.setToolTip(
@@ -505,6 +540,42 @@ class MainWindow(QMainWindow):
 
     def option(self, key: str) -> bool:
         return self._options.get(key, False)
+
+    def _read_elsewhere(self) -> dict[str, str]:
+        saved = self.store.get("commit_elsewhere", [])
+        paths = saved if isinstance(saved, list) else []
+        return {path_key(path): path for path in paths if isinstance(path, str)}
+
+    def elsewhere_repos(self) -> list[str]:
+        return list(self._elsewhere.values())
+
+    def commits_elsewhere(self, root) -> bool:
+        """The user commits and pushes this repository in another program."""
+        return bool(root) and path_key(root) in self._elsewhere
+
+    def set_commits_elsewhere(self, root, elsewhere: bool):
+        chosen = {key: path for key, path in self._elsewhere.items() if key != path_key(root)}
+        if elsewhere:
+            chosen[path_key(root)] = str(root)
+        if not self.save(lambda: self.store.set("commit_elsewhere", list(chosen.values()))):
+            return
+        self._elsewhere = chosen
+        for tab in self.tabs():
+            tab._controls()
+        self._update_batch_buttons()
+
+    def _toggle_elsewhere(self, checked: bool):
+        tab = self.current_tab()
+        if tab is not None and tab.target():
+            self.set_commits_elsewhere(tab.target(), checked)
+
+    def _update_elsewhere_action(self):
+        tab = self.current_tab()
+        root = tab.target() if tab is not None else ""
+        name = Path(root).name.replace("&", "&&") if root else "this repository"
+        self._elsewhere_action.setText(f"Only apply in {name}, commit and push elsewhere")
+        self._elsewhere_action.setEnabled(bool(root))
+        self._elsewhere_action.setChecked(self.commits_elsewhere(root))
 
     def set_option(self, key: str, value: bool):
         if self._options.get(key) == value:
@@ -605,6 +676,8 @@ class MainWindow(QMainWindow):
         for other in self.tabs():
             if other is tab:
                 continue
+            if kind == "write" and other.looks_at(root):
+                return False
             scope = other.job_scope()
             if scope is None or scope[0] == "local":
                 continue
@@ -652,7 +725,11 @@ class MainWindow(QMainWindow):
 
     def _repository_written(self, writer, root: str):
         for tab in self.tabs():
-            if tab is writer or tab._applied:
+            if tab is writer:
+                continue
+            if tab._applied:
+                if tab.review is not None and _same_root(tab.review.repo.root, root):
+                    tab.look_outside(force=True)
                 continue
             if tab.review is not None and _same_root(tab.review.repo.root, root):
                 tab.revalidate()
@@ -703,8 +780,10 @@ class MainWindow(QMainWindow):
         tabs = self.tabs()
         if any(t.ready_to_apply() for t in tabs):
             self.apply_all()
-        elif any(t.can_commit() for t in tabs):
+        elif any(t.offers_commit() for t in tabs):
             self.commit_all()
+        elif any(t.can_push() for t in tabs):
+            self.push_all()
         else:
             self._status(
                 "Nothing to do for all patches yet. Review a patch and tick I have reviewed the changes.",
@@ -715,7 +794,10 @@ class MainWindow(QMainWindow):
         self._start_batch("apply", [t for t in self.tabs() if t.ready_to_apply()])
 
     def commit_all(self):
-        self._start_batch("commit", [t for t in self.tabs() if t.can_commit()])
+        self._start_batch("commit", [t for t in self.tabs() if t.offers_commit()])
+
+    def push_all(self):
+        self._start_batch("push", [t for t in self.tabs() if t.can_push()])
 
     def _start_batch(self, kind: str, tabs: list):
         if self._batch is not None or self._job is not None:
@@ -724,7 +806,9 @@ class MainWindow(QMainWindow):
             self._status(
                 "Nothing to apply. Review a patch and tick I have reviewed the changes first."
                 if kind == "apply"
-                else "Nothing to commit. Apply a patch first.",
+                else "Nothing to commit. Apply a patch first."
+                if kind == "commit"
+                else "Nothing to push. Commit a patch first.",
                 "warn",
             )
             return
@@ -734,6 +818,7 @@ class MainWindow(QMainWindow):
             "active": None,
             "done": [],
             "skipped": [],
+            "failed": [],
             "total": len(tabs),
         }
         self._update_batch_buttons()
@@ -758,8 +843,13 @@ class MainWindow(QMainWindow):
             if batch["kind"] == "commit" and not tab.can_commit():
                 batch["skipped"].append(tab.title())
                 continue
+            if batch["kind"] == "push" and not tab.can_push():
+                # a push of the same branch from another tab already took its commit along
+                if tab.stage == "pushed":
+                    batch["done"].append(tab)
+                continue
             batch["active"] = tab
-            started = tab.apply() if batch["kind"] == "apply" else tab.commit()
+            started = getattr(tab, batch["kind"])()
             if self._batch is not batch or batch["active"] is not tab:
                 return
             if not started:
@@ -773,14 +863,23 @@ class MainWindow(QMainWindow):
         batch, self._batch = self._batch, None
         if batch is None:
             return
-        verb = "Applied" if batch["kind"] == "apply" else "Committed"
+        verb = {"apply": "Applied", "commit": "Committed", "push": "Pushed"}[batch["kind"]]
         done = len(batch["done"])
         noun = "patch" if done == 1 else "patches"
         message = f"{verb} {done} {noun}."
         tone = "ok"
-        if any(t.can_commit() for t in batch["done"]):
+        if any(t.offers_commit() for t in batch["done"]):
             message += " Not committed yet: click Commit all to finish."
-        if stopped is not None:
+        elif any(t.can_push() for t in batch["done"]):
+            message += " Click Push all to upload them."
+        outside = sum(t.can_commit() and t.commits_elsewhere() for t in batch["done"])
+        if outside:
+            message += f" {outside} to commit and push in your Git program."
+        if batch["failed"]:
+            stopped = batch["failed"][0]
+            names = ", ".join(t.title() for t in batch["failed"][:5])
+            message = f"{verb} {done} of {batch['total']}. Failed: {names}"
+        elif stopped is not None:
             left = len(batch["queue"])
             message = f"{verb} {done} of {batch['total']}. Stopped at {stopped.title()}: {reason}"
             if left:
@@ -803,8 +902,8 @@ class MainWindow(QMainWindow):
         batch = self._batch
         if batch is not None and batch["active"] is tab:
             batch["active"] = None
-            if success:
-                batch["done"].append(tab)
+            if success or batch["kind"] == "push":
+                batch["done" if success else "failed"].append(tab)
                 QTimer.singleShot(0, self._batch_next)
             else:
                 reason = tab.status.label.text().split("\n")[0]
@@ -812,6 +911,17 @@ class MainWindow(QMainWindow):
             return
         if success and batch is None:
             self._close_finished([tab])
+
+    def progress_seen(self, tab):
+        """A tab noticed a commit or push made elsewhere."""
+        self._update_chrome()
+        if self._batch is None:
+            self._close_finished([tab])
+
+    def _look_outside(self, force: bool = False):
+        if self._job is None:
+            for tab in self.tabs():
+                tab.look_outside(force)
 
     def _close_finished(self, tabs):
         if not self.option("close_after_apply"):
@@ -1104,6 +1214,7 @@ class MainWindow(QMainWindow):
             git, self.git_version, warnings = result
             self.engine = Engine(git, self.store.folder)
             self._git_searched = True
+            self._elsewhere = self._read_elsewhere()
             for key, _, default in OPTIONS:
                 self._options[key] = values.get(key, default) is True
                 action = self._option_actions[key]
@@ -1126,9 +1237,13 @@ class MainWindow(QMainWindow):
         def forget():
             for path in paths:
                 self.store.forget(path)
+            self.store.set("commit_elsewhere", list(kept.values()))
 
+        gone = {path_key(path) for path in paths}
+        kept = {key: path for key, path in self._elsewhere.items() if key not in gone}
         if not self.save(forget):
             return False
+        self._elsewhere = kept
         for tab in self.tabs():
             tab.forget_repos(paths)
         noun = "repository" if len(paths) == 1 else "repositories"
@@ -1220,7 +1335,7 @@ class MainWindow(QMainWindow):
                     (
                         ("chevron-right", "Next patch", KEYS["next_tab"]),
                         ("chevron-left", "Previous patch", KEYS["prev_tab"]),
-                        ("layers", "Apply or commit all", KEYS["apply_all"]),
+                        ("layers", "Apply, commit or push all", KEYS["apply_all"]),
                         ("commit", "Copy commit message", KEYS["copy_commit"]),
                         ("folder-open", "Open patches or a ZIP", KEYS["open"]),
                         ("folder", "Open a folder", KEYS["open_folder"]),
@@ -1255,6 +1370,11 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()
 
     # window events
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self._look_outside(force=True)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1304,6 +1424,7 @@ class MainWindow(QMainWindow):
             lambda: self.store.set("geometry", bytes(self.saveGeometry().toBase64()).decode())
         )
         self.hide()
+        self._watch.stop()
         self._loads.clear()
         self._batch = None
         jobs = [job for tab in self.tabs() for job, _, _ in tab.abandon()]

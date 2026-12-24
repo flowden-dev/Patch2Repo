@@ -56,11 +56,7 @@ def test_close_when_done_waits_for_the_commit(qtbot, tmp_path, repo, patch, seco
     assert tab.apply_button.text().strip() == "Commit"
     tab.commit_panel.editor.setPlainText("Return two")
     tab.commit()
-    if second:
-        qtbot.waitUntil(lambda: window.tab_count() == 1 and window.idle(), timeout=10000)
-        assert window.isVisible()
-    else:
-        qtbot.waitUntil(lambda: not window.isVisible(), timeout=10000)
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=10000)
     assert run(repo, "log", "-1", "--format=%s").strip() == b"Return two"
 
 

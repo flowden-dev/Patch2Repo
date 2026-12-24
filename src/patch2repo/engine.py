@@ -13,7 +13,7 @@ import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -208,6 +208,19 @@ class Committed:
 
 
 @dataclass(frozen=True)
+class Progress:
+    """How far an applied patch got, whichever program did it.
+
+    `commit` is the last commit once it contains the patch, `left` counts files that are
+    still uncommitted after a commit took only some of them."""
+
+    commit: Committed | None
+    upstream: str
+    ahead: int
+    left: int = 0
+
+
+@dataclass(frozen=True)
 class Pushed:
     branch: str
     upstream: str
@@ -308,6 +321,31 @@ def _missing_file(root: Path, patch: Patch) -> str:
             if not any((root / name).exists() for name in (change.old, change.new)):
                 return change.old
     return ""
+
+
+def history_mark(git_dir: Path, branch: str, upstream: str) -> tuple:
+    """Changes when someone commits, pushes, fetches or switches branches. Starts no Git."""
+    common = git_dir
+    try:
+        common = git_dir / (git_dir / "commondir").read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    places = [
+        git_dir / "HEAD",
+        git_dir / "logs" / "HEAD",
+        common / "refs" / "heads" / branch,
+        common / "packed-refs",
+    ]
+    if upstream:
+        places.append(common / "refs" / "remotes" / upstream)
+    mark = []
+    for place in places:
+        try:
+            info = place.stat()
+            mark.append((info.st_mtime_ns, info.st_size))
+        except OSError:
+            mark.append(None)
+    return tuple(mark)
 
 
 MAX_PREVIEW_IMAGE = 8 * 1024 * 1024
@@ -986,12 +1024,63 @@ class Engine:
                 result.detail,
             )
 
-    def push(self, root: Path) -> Pushed:
+    def unpushed(self, root: Path, branch: str) -> tuple[str, int]:
+        """The upstream of a branch and how many commits it is missing."""
+        name = self.git.run(
+            root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", f"{branch}@{{upstream}}"
+        )
+        if name.code:
+            return "", 0
+        count = self.git.run(root, "rev-list", "--count", f"{branch}@{{upstream}}..{branch}", "--")
+        ahead = int(count.stdout) if count.code == 0 else 0
+        return name.stdout.decode("utf-8", "replace").strip(), ahead
+
+    def last_commit(self, root: Path, branch: str) -> Committed:
+        fields = self.git.run(root, "log", "-1", "--format=%H%x00%h%x00%s", "HEAD").require()
+        oid, short, subject = fields.stdout.decode("utf-8", "replace").strip().split("\0", 2)
+        return Committed(oid, short, branch, subject, True, "")
+
+    def progress(self, review: Review, committed: bool) -> Progress:
+        """Look whether an applied patch was committed or pushed, here or in another program."""
+        root = review.repo.root
+        branch = review.repo.branch.decode("utf-8", "replace").strip()
+        if committed:
+            return Progress(None, *self.unpushed(root, branch))
+        head = self.git.run(root, "rev-parse", "--verify", "--quiet", "HEAD").stdout
+        current = self.git.run(root, "symbolic-ref", "--quiet", "--short", "HEAD").stdout
+        if not head or head == review.repo.head or current != review.repo.branch:
+            return Progress(None, *self.unpushed(root, branch))
+        touched = True
+        if review.repo.head:
+            old = review.repo.head.decode().strip()
+            touched = bool(
+                self._listed(
+                    root,
+                    ("diff", "--name-only", "-z", "--no-renames", old, "HEAD"),
+                    review.patch.paths,
+                )
+            )
+        plan = self.commit_plan(review)
+        done = touched and (
+            plan.empty or self._in_last_commit(replace(review.repo, head=head), review.patch)
+        )
+        return Progress(
+            self.last_commit(root, branch) if done else None,
+            *self.unpushed(root, branch),
+            len(plan.paths) if touched and not done else 0,
+        )
+
+    def push(self, root: Path, expected: str = "") -> Pushed:
         """Push the current branch to its upstream. Never forces and never sets an upstream."""
         repo = self.repo_state(root)
         branch = repo.branch.decode("utf-8", "replace").strip()
         if not branch:
             raise CommitError("HEAD is detached, so there is no branch to push.")
+        if expected and branch != expected:
+            raise CommitError(
+                f"The repository is on {branch} now, but the commit is on {expected}. "
+                f"Switch back to {expected} first."
+            )
         upstream = self.git.run(
             repo.root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
         )

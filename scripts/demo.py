@@ -410,9 +410,9 @@ def main():
         git(packer, "push", "-qu", "origin", "main")
         push = Engine.push
 
-        def slow_push(engine, root):
+        def slow_push(engine, root, *branch):
             time.sleep(3)
-            return push(engine, root)
+            return push(engine, root, *branch)
 
         Engine.push = slow_push
         store = Store(folder / "settings")

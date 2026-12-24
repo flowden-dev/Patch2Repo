@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 1.7.0 (2026-12-24)
+
+### Added
+
+- **Only apply** for single repositories: tick the ones you commit and push in Visual Studio or another program, in Settings → Repositories or in the menu next to the main button. Patch2Repo never commits there on its own, and all other repositories keep the one-click route
+- Commits from Visual Studio, GitHub Desktop or any other Git program are noticed. The main button then changes to **Push**
+- **Push all** pushes every committed patch, across all repositories. A failed push does not stop the others
+- A patch or ZIP that is committed but not pushed offers **Push** when you open it again
+
+### Changed
+
+- Close when done keeps a committed patch open until it is pushed, here or in another program. On a branch without an upstream it still closes after the commit
+- Tabs show patch names without the file extension, and Apply all, Commit all and Push all only appear when they have something to do
+- A push is refused when the repository has been switched to another branch since the commit
+
+### Fixed
+
+- With Push after commit off and Close when done on, the tab closed after the commit, before you could push
+
 ## 1.6.0 (2026-12-24)
 
 ### Added

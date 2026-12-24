@@ -136,11 +136,19 @@ waiting, with the repository open in Visual Studio. All three must be committed 
 Close a tab and then the window while a large ZIP is loading and while repositories are
 scanned. Both must close at once, and no `git.exe` may stay in Task Manager.
 
+Tick one repository in Settings, Repositories and apply a ZIP that also has a patch for
+another one, with all four switches on. The ticked one must only be applied. Commit and push
+it in Visual Studio; its tab must then close by itself.
+
+Apply patches for two repositories, commit one in Visual Studio and one in GitHub Desktop.
+Both tabs must offer Push without a click, and Push all must push both. Push one from GitHub
+Desktop and confirm that its tab closes when Close when done is on.
+
 Push to a real remote and watch the bar at the bottom and the main button: both must keep
 moving until the push is done. Try to close the window during the push.
 
 Toggle Close when done, restart and confirm it is remembered. The tab must close
-only after the commit, and after the push when Push after commit is on. An applied patch
+only after the push, or after the commit on a branch without an upstream. An applied patch
 without a commit and a failed check, apply, commit or push must remain visible. The window closes only
 when the last tab closes this way.
 

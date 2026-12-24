@@ -122,6 +122,21 @@ would be lost otherwise.
 `_missing_file` answers a scan without starting Git when a changed file exists in the
 repository under neither of its names.
 
+## Commits and pushes from other programs
+
+`MainWindow` calls `ReviewTab.look_outside` when the window becomes active and every 1.5
+seconds. The timer only compares `history_mark`, the times and sizes of HEAD, its log and the
+branch files, so it starts no Git process while nothing happens. After a change,
+`Engine.progress` runs as a quiet background read. A patch counts as committed when HEAD moved
+on the same branch, a commit since the apply touched the patch's files, and either nothing of
+them is left to commit or HEAD contains the patch. It counts as pushed when the upstream is
+missing no commit. The tab then takes the same stage as after its own commit or push. Nothing
+is committed or pushed because of this check; both still need a click.
+
+The setting `commit_elsewhere` lists repositories where Patch2Repo only applies.
+`MainWindow.commits_elsewhere` compares them by `path_key`. For these, `ReviewTab.apply` does
+not start the commit chain, and `offers_commit` keeps them out of the main button and Commit all.
+
 ## Review flow in a tab
 
 Rendering a file comparison runs in
@@ -215,8 +230,8 @@ does not feed its value back into the longer pane.
 
 The confirm, commit, push and close options are persisted immediately and roll back on save
 failure. Push needs a commit, so `linked_options` switches the two together. Close when
-done removes a tab only when the patch is committed, and pushed if that is on, and the
-tab is idle, and closes the window only when no tabs or loads remain. The last open
+done removes a tab only when the patch is committed, its branch has nothing left to push
+and the tab is idle, and closes the window only when no tabs or loads remain. The last open
 patch of a report with required to-do items stays open to show them.
 
 ## Patches that are already applied

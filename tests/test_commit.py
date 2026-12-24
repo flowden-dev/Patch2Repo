@@ -242,3 +242,24 @@ def test_picked_up_patch_reports_other_edits(engine, repo, autocrlf):
     review, plan, _ = engine.pick_up(repo, patch)
     assert review.dirty == ("long.txt",)
     assert "long.txt" in plan.warnings[0]
+
+
+def test_progress_sees_edited_and_partial_commits(engine, repo, remote):
+    def change():
+        (repo / "hello.cpp").write_text("int main() {\n    return 2;\n}\n")
+        (repo / "added.txt").write_text("new\n")
+
+    review = applied(engine, repo, make_patch(repo, change))
+    assert engine.progress(review, False).commit is None
+    (repo / "hello.cpp").write_text("int main() {\n    return 3;\n}\n")
+    run(repo, "commit", "-qam", "Edited first")
+    partly = engine.progress(review, False)
+    assert partly.commit is None
+    assert partly.left == 1
+    run(repo, "add", "added.txt")
+    run(repo, "commit", "-qm", "The rest")
+    whole = engine.progress(review, False)
+    assert whole.commit.subject == "The rest"
+    assert whole.ahead == 2
+    run(repo, "push", "-q")
+    assert engine.progress(review, True).ahead == 0

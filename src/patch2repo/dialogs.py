@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from PySide6 import __version__ as pyside_version
-from PySide6.QtCore import QSize, Qt, QUrl, qVersion
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, QUrl, qVersion
 from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -34,6 +34,7 @@ from . import __version__, icons
 from .components import app_pixmap, icon_label, linked_options, rule
 from .desktop import DETECTED, LABELS, PRESETS, resolve_editor
 from .integration import KIND_LABELS, KINDS
+from .storage import path_key
 from .theme import MONO_FAMILY, C
 
 REPOSITORY_URL = "https://github.com/flowden-dev/Patch2Repo"
@@ -67,8 +68,8 @@ OPTION_GROUPS = (
             (
                 "close_after_apply",
                 "Close when done",
-                "Closes a patch once it is committed, and pushed if that is on. Errors and "
-                "required to-dos keep it open.",
+                "Closes a patch once it is committed and pushed. Errors and required to-dos "
+                "keep it open.",
             ),
             (
                 "copy_commit_on_apply",
@@ -215,7 +216,15 @@ class SettingsDialog(QDialog):
         repositories, layout = _page()
         self.repo_heading = _heading("Saved repositories", "repo")
         layout.addWidget(self.repo_heading)
+        layout.addWidget(
+            _note(
+                "Tick the repositories you commit and push in another program, such as Visual "
+                "Studio. Patch2Repo then only applies patches there.",
+                "dim",
+            )
+        )
         self.repo_list = QListWidget()
+        self.repo_list.setObjectName("repoChoices")
         self.repo_list.setMinimumHeight(220)
         self.repo_list.setIconSize(QSize(14, 14))
         self.repo_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
@@ -229,7 +238,9 @@ class SettingsDialog(QDialog):
         repo_buttons.addWidget(self.forget_missing)
         repo_buttons.addStretch()
         layout.addLayout(repo_buttons)
+        self._elsewhere = {path_key(path): path for path in window.elsewhere_repos()}
         self._fill_repos()
+        self.repo_list.itemChanged.connect(self._repo_ticked)
         self.pages.addTab(repositories, icons.icon("repo"), "Repositories")
 
         system, layout = _page()
@@ -357,33 +368,48 @@ class SettingsDialog(QDialog):
         else:
             self.editor_note.setText("Not found on this computer.")
 
+    def _repo_ticked(self, item):
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if item.checkState() == Qt.CheckState.Checked:
+            self._elsewhere[path_key(path)] = path
+        else:
+            self._elsewhere.pop(path_key(path), None)
+
     def _fill_repos(self):
+        blocker = QSignalBlocker(self.repo_list)
         self.repo_list.clear()
         repos = self.window.saved_repos()
         for path in repos:
             exists = Path(path).is_dir()
-            item = QListWidgetItem(
-                icons.icon("repo" if exists else "x-circle", "dim" if exists else "error"), path
-            )
+            item = QListWidgetItem(f" {path}")
             item.setData(Qt.ItemDataRole.UserRole, path)
+            item.setSizeHint(QSize(0, 28))
+            ticked = path_key(path) in self._elsewhere
+            item.setCheckState(Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked)
             item.setToolTip(path if exists else f"{path}\nThis folder no longer exists.")
             if not exists:
+                item.setIcon(icons.icon("x-circle", "error"))
                 item.setForeground(Qt.GlobalColor.gray)
             self.repo_list.addItem(item)
+        blocker.unblock()
         heading = self.repo_heading.findChild(QLabel, "cardTitle")
         heading.setText(f"Saved repositories  ({len(repos)})")
         self.forget.setEnabled(bool(repos))
         self.forget_missing.setEnabled(any(not Path(p).is_dir() for p in repos))
 
+    def _forget(self, paths):
+        if paths and self.window._forget_repos(paths):
+            for path in paths:
+                self._elsewhere.pop(path_key(path), None)
+            self._fill_repos()
+
     def _forget_selected(self):
         paths = [item.data(Qt.ItemDataRole.UserRole) for item in self.repo_list.selectedItems()]
-        if paths and self.window._forget_repos(paths):
-            self._fill_repos()
+        self._forget(paths)
 
     def _forget_missing(self):
         paths = [p for p in self.window.saved_repos() if not Path(p).is_dir()]
-        if paths and self.window._forget_repos(paths):
-            self._fill_repos()
+        self._forget(paths)
 
     def _chosen_kinds(self) -> list[str]:
         return [kind for kind, box in self.menu_kinds.items() if box.isChecked()]
@@ -402,6 +428,7 @@ class SettingsDialog(QDialog):
             "editor_command": self.editor_command.text().strip(),
             "editor_paths": paths,
             "menu_kinds": self._chosen_kinds(),
+            "commit_elsewhere": list(self._elsewhere.values()),
             **{key: box.isChecked() for key, box in self.options.items()},
         }
 

@@ -26,9 +26,9 @@ def slow_push(monkeypatch):
     gate = threading.Event()
     push = Engine.push
 
-    def waiting(self, root):
+    def waiting(self, root, *branch):
         assert gate.wait(20)
-        return push(self, root)
+        return push(self, root, *branch)
 
     monkeypatch.setattr(Engine, "push", waiting)
     yield gate

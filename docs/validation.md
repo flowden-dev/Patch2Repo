@@ -1,12 +1,12 @@
 # Validation
 
-This record describes local checks for version **1.6.0** on **2026-12-24**.
+This record describes local checks for version **1.7.0** on **2026-12-24**.
 It does not represent a hosted CI run or native Windows acceptance.
 
 | Check | Result |
 | --- | --- |
 | Environment | Python 3.13, Git 2.43.0, PySide6 6.8.3; Linux x86_64 |
-| Regression suite | 355 passed; 2 skipped |
+| Regression suite | 365 passed; 2 skipped |
 | Markdown stress test | 82,000 random document pairs: no crash, no lost line, no hidden change |
 | Ruff lint and formatting | Passed |
 | Source distribution and wheel | Built; fonts and icons included in the wheel |
@@ -27,7 +27,7 @@ delivery report parsing and order, commits that leave other staged work alone,
 commit plans with local edits, later edits and ignored files, hook rejections,
 pushes to a local remote, batch apply and commit across repositories, rechecks of
 other tabs, bundles that are applied, closed and committed later, several patches for one
-repository without waiting, closing during reads, job coordination between tabs, settings migration from Patch to Repo,
+repository without waiting, closing during reads, commits and pushes from other programs, job coordination between tabs, settings migration from Patch to Repo,
 editor detection, Git discovery, reparse point handling and old installation
 cleanup.
 

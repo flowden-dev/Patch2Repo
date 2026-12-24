@@ -136,7 +136,9 @@ A commit is refused while HEAD is detached, during a merge or rebase, or when Gi
 
 When you open a patch that is already in your files, Patch2Repo checks whether the last commit contains it. If not, the tab opens ready to commit.
 
-**Push** sends the branch to its upstream with a plain `git push`. Patch2Repo never forces a push and never creates an upstream. A branch without one has to be published once from your Git client. When the remote has commits you do not have, the push stops and your commit stays local. Click **Push** to retry a failed push.
+Commits you make in Visual Studio or another Git program count too. Patch2Repo notices them within a few seconds or when you switch back to its window, and offers **Push**. If the commit took only some of the patch's files, it offers **Commit** for the rest. A push you make elsewhere is noticed the same way.
+
+**Push** sends the branch to its upstream with a plain `git push`. It uploads every commit on the branch that the server does not have yet. Patch2Repo never forces a push and never creates an upstream. A branch without one has to be published once from your Git client. When the remote has commits you do not have, the push stops and your commit stays local. Click **Push** to retry a failed push.
 
 ### Status bar
 
@@ -153,17 +155,21 @@ The menu next to the main button has four switches, also in **Settings → Commi
 | Confirm when all files are reviewed | Ticks the review box once every change was on screen |
 | Commit after apply | The main button applies and commits |
 | Push after commit | Pushes right after each commit. Needs Commit after apply, so the two switches change together |
-| Close when done | Closes the patch's tab once it is committed, and pushed if that is on. The window closes when no patches are left |
+| Close when done | Closes the patch's tab once it is committed and pushed. Without an upstream branch, the commit is enough. The window closes when no patches are left |
+
+The menu also has **Only apply in …** for the repository of the open patch. Use it for repositories you commit and push in another program. The commit and push switches do not apply there, and **Commit all** leaves them out. **Settings → Repositories** shows the same choice for all saved repositories. You can still commit such a patch from the **Commit** tab.
 
 Errors, refused commits, failed pushes and patches without a commit always keep the tab open. So does a required to-do item from the report. When a bundle has several patches, only its last open tab stays for the reminder.
 
 ## Several patches at once
 
-With two or more tabs open, **Apply all** and **Commit all** appear in the header.
+With two or more tabs open, **Apply all**, **Commit all** and **Push all** appear in the header when they have something to do.
 
 **Apply all** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>) applies every patch whose review you confirmed, in tab order, and commits or pushes each one too when those switches are on. It stops at the first problem and tells you where. Patches for the same repository keep their review when only the earlier ones changed their files.
 
 **Commit all** commits every applied patch with its own message, across all repositories, in tab order. It also pushes each one when **Push after commit** is on. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> does this when nothing is left to apply.
+
+**Push all** pushes every committed patch, no matter which program made the commit. If one push fails, the others still run, and the tab with the failed push stays open. The same shortcut does this when nothing is left to commit.
 
 ## Recovery copies
 

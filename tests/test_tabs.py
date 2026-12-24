@@ -399,6 +399,184 @@ def test_applied_bundle_can_be_reopened_and_committed(qtbot, tmp_path, two):
     assert head_message(two.beta) == "Return two in beta"
 
 
+def commit_elsewhere(repo, message="In another program"):
+    run(repo, "commit", "-qam", message)
+
+
+def applied_bundle(qtbot, tmp_path, two, close=True):
+    add_remotes(two, tmp_path)
+    window = open_window(qtbot, two.store, two.archive)
+    window.set_option("close_after_apply", close)
+    for tab in all_ready(qtbot, window, 2):
+        tab.ack.setChecked(True)
+    window.apply_all()
+    qtbot.waitUntil(lambda: window.idle() and all(t._applied for t in window.tabs()), timeout=15000)
+    return window, *window.tabs()
+
+
+def test_commits_from_another_program_can_be_pushed(qtbot, tmp_path, two):
+    window, beta, alpha = applied_bundle(qtbot, tmp_path, two)
+    commit_elsewhere(two.beta)
+    qtbot.waitUntil(lambda: beta.stage == "committed" and window.idle(), timeout=10000)
+    assert alpha.stage == "applied"
+    assert window.tabs() == [beta, alpha]
+    window.select_tab(beta)
+    assert beta.apply_button.text().strip() == "Push"
+    assert "In another program" in beta.status_label.text()
+    window.primary()
+    qtbot.waitUntil(lambda: window.tabs() == [alpha] and window.idle(), timeout=15000)
+    assert is_pushed(two.beta)
+    commit_elsewhere(two.alpha)
+    qtbot.waitUntil(alpha.can_push, timeout=10000)
+    window.primary()
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=15000)
+    assert is_pushed(two.alpha)
+
+
+def test_push_all_after_commits_elsewhere(qtbot, tmp_path, two):
+    window, *tabs = applied_bundle(qtbot, tmp_path, two)
+    assert not window.push_all_button.isVisible()
+    commit_elsewhere(two.alpha)
+    commit_elsewhere(two.beta)
+    qtbot.waitUntil(lambda: all(t.can_push() for t in tabs) and window.idle(), timeout=10000)
+    assert window.push_all_button.isVisible()
+    assert "2" in window.push_all_button.text()
+    assert not window.commit_all_button.isVisible()
+    window.next_batch_step()
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=15000)
+    assert is_pushed(two.alpha)
+    assert is_pushed(two.beta)
+
+
+def test_push_all_continues_after_a_failed_push(qtbot, tmp_path, two):
+    window, beta, alpha = applied_bundle(qtbot, tmp_path, two)
+    window.commit_all()
+    qtbot.waitUntil(
+        lambda: window._batch is None and window.idle() and beta.can_push() and alpha.can_push(),
+        timeout=15000,
+    )
+    assert "Click Push all" in window.current_tab().status_label.text()
+    run(two.beta, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    window.push_all()
+    qtbot.waitUntil(lambda: window._batch is None and window.idle(), timeout=15000)
+    assert window.tabs() == [beta]
+    assert is_pushed(two.alpha)
+    assert "push failed" in beta.status_label.text()
+    assert beta.can_push()
+
+
+def test_commit_here_leaves_the_tab_open_for_the_push(qtbot, tmp_path, two):
+    window, beta, _ = applied_bundle(qtbot, tmp_path, two)
+    window.select_tab(beta)
+    window.primary()
+    qtbot.waitUntil(lambda: beta.stage == "committed" and window.idle(), timeout=10000)
+    qtbot.wait(50)
+    assert beta in window.tabs()
+    assert beta.apply_button.text().strip() == "Push"
+    run(two.beta, "push", "-q")
+    qtbot.waitUntil(lambda: beta not in window.tabs(), timeout=10000)
+    assert window.isVisible()
+
+
+def test_other_history_changes_are_not_taken_for_the_commit(qtbot, tmp_path, two):
+    window, beta, _ = applied_bundle(qtbot, tmp_path, two)
+    (two.beta / "notes.txt").write_text("note")
+    run(two.beta, "add", "notes.txt")
+    run(two.beta, "commit", "-qm", "Unrelated", "--", "notes.txt")
+    qtbot.waitUntil(lambda: beta._ahead == 1 and window.idle(), timeout=10000)
+    assert beta.stage == "applied"
+    assert beta.can_commit()
+    assert not beta.can_push()
+    run(two.beta, "checkout", "--", "main.cpp")
+    run(two.beta, "commit", "-q", "--allow-empty", "-m", "Empty")
+    qtbot.waitUntil(lambda: beta._ahead == 2 and window.idle(), timeout=10000)
+    assert beta.stage == "applied"
+
+
+def test_push_refuses_another_branch(qtbot, tmp_path, two):
+    window, beta, _ = applied_bundle(qtbot, tmp_path, two)
+    commit_elsewhere(two.beta)
+    qtbot.waitUntil(beta.can_push, timeout=10000)
+    run(two.beta, "checkout", "-qb", "other")
+    window.select_tab(beta)
+    window.primary()
+    qtbot.waitUntil(lambda: window.idle() and "is on other now" in beta.status_label.text())
+    run(two.beta, "checkout", "-q", "-")
+    window.primary()
+    qtbot.waitUntil(lambda: beta not in window.tabs(), timeout=15000)
+    assert is_pushed(two.beta)
+
+
+def test_reopened_bundle_offers_the_missing_push(qtbot, tmp_path, two):
+    window, *_ = applied_bundle(qtbot, tmp_path, two)
+    window.close()
+    commit_elsewhere(two.alpha)
+    commit_elsewhere(two.beta)
+    run(two.beta, "push", "-q")
+    again = open_window(qtbot, two.store, two.archive)
+    qtbot.waitUntil(
+        lambda: again.tab_count() == 2 and again.idle() and any(t.can_push() for t in again.tabs()),
+        timeout=15000,
+    )
+    beta, alpha = again.tabs()
+    assert "committed and pushed" in beta.status_label.text()
+    assert "not pushed yet" in alpha.status_label.text()
+    again.select_tab(alpha)
+    again.primary()
+    qtbot.waitUntil(lambda: alpha not in again.tabs(), timeout=15000)
+    assert is_pushed(two.alpha)
+
+
+def test_only_apply_in_repositories_committed_elsewhere(qtbot, tmp_path, two):
+    add_remotes(two, tmp_path)
+    window = open_window(qtbot, two.store, two.archive)
+    for key in ("commit_after_apply", "push_after_commit", "close_after_apply"):
+        window.set_option(key, True)
+    beta, alpha = all_ready(qtbot, window, 2)
+    window.select_tab(beta)
+    window._update_elsewhere_action()
+    assert "beta" in window._elsewhere_action.text()
+    window._elsewhere_action.trigger()
+    assert beta.apply_button.text().strip() == "Apply patch"
+    assert alpha.apply_button.text().strip() == "Apply, commit and push"
+    for tab in (beta, alpha):
+        tab.ack.setChecked(True)
+    window.apply_all()
+    qtbot.waitUntil(lambda: window._batch is None and window.tabs() == [beta], timeout=15000)
+    qtbot.waitUntil(window.idle, timeout=10000)
+    assert is_pushed(two.alpha)
+    assert beta.stage == "applied"
+    assert beta.apply_button.text().strip() == "Applied"
+    assert not beta.apply_button.isEnabled()
+    window.primary()
+    window.commit_all()
+    qtbot.wait(50)
+    assert beta.stage == "applied"
+    commit_elsewhere(two.beta)
+    run(two.beta, "push", "-q")
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=10000)
+    assert head_message(two.beta) == "In another program"
+
+
+def test_repositories_committed_elsewhere_are_kept_in_settings(qtbot, two):
+    from patch2repo.dialogs import SettingsDialog
+
+    window = open_window(qtbot, two.store)
+    qtbot.waitUntil(window.idle)
+    dialog = SettingsDialog(window, "Repositories")
+    qtbot.addWidget(dialog)
+    rows = [dialog.repo_list.item(i) for i in range(dialog.repo_list.count())]
+    row = next(item for item in rows if item.text().strip() == str(two.alpha))
+    row.setCheckState(Qt.CheckState.Checked)
+    assert dialog.values()["commit_elsewhere"] == [str(two.alpha)]
+    window.set_commits_elsewhere(two.alpha, True)
+    window.set_commits_elsewhere(two.beta, True)
+    assert open_window(qtbot, two.store).commits_elsewhere(two.alpha)
+    window._forget_repos([str(two.alpha)])
+    assert not window.commits_elsewhere(two.alpha)
+    assert two.store.get("commit_elsewhere") == [str(two.beta)]
+
+
 def test_committed_patch_is_not_offered_again(qtbot, tmp_path, repo, patch):
     (repo / "hello.cpp").write_text("int main() {\n    return 2;\n}\n")
     run(repo, "commit", "-qam", "Return two")
@@ -496,7 +674,7 @@ def test_close_tab_and_drafts_ask_first(qtbot, two, monkeypatch):
 
 def test_writes_wait_for_other_jobs_on_the_same_repository(tmp_path):
     def tab(scope):
-        return SimpleNamespace(job_scope=lambda: scope)
+        return SimpleNamespace(job_scope=lambda: scope, looks_at=lambda root: False)
 
     root = str(tmp_path)
     for others, kind, target, allowed in (

@@ -240,9 +240,9 @@ QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
 QCheckBox {{ spacing: 8px; background: transparent; }}
-QCheckBox::indicator {{ width: 15px; height: 15px; border: 1px solid {C.LINE_STRONG}; border-radius: 3px; background: {C.RAISED}; }}
+QCheckBox::indicator, QListWidget#repoChoices::indicator {{ width: 15px; height: 15px; border: 1px solid {C.LINE_STRONG}; border-radius: 3px; background: {C.RAISED}; }}
 QCheckBox::indicator:hover {{ border-color: {C.SIGNAL_LINE}; }}
-QCheckBox::indicator:checked {{ background: {C.SIGNAL}; border-color: {C.SIGNAL}; image: url("{_asset("check.svg")}"); }}
+QCheckBox::indicator:checked, QListWidget#repoChoices::indicator:checked {{ background: {C.SIGNAL}; border-color: {C.SIGNAL}; image: url("{_asset("check.svg")}"); }}
 QCheckBox::indicator:disabled {{ background: {C.PANEL}; border-color: {C.LINE}; }}
 QCheckBox:disabled {{ color: {C.FAINT}; }}
 QCheckBox#ack[ready="true"] {{ color: {C.SIGNAL}; }}

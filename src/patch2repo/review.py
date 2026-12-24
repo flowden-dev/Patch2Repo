@@ -69,8 +69,10 @@ from .engine import (
     CommitPlan,
     Committed,
     Outdated,
+    Progress,
     Pushed,
     commit_message,
+    history_mark,
     repository_image,
     still_reviewed,
 )
@@ -192,6 +194,9 @@ class ReviewTab(QWidget):
         self._commit: Committed | None = None
         self._pushed: Pushed | None = None
         self._push_failed = False
+        self._ahead = 0
+        self._looking = False
+        self._history: tuple | None = None
         self._chain = False
         self._wrote = ""
         self._needs_target = False
@@ -732,18 +737,27 @@ class ReviewTab(QWidget):
     def can_commit(self) -> bool:
         return bool(not self.busy() and self._applied and self._stage == "applied" and self.review)
 
+    def commits_elsewhere(self) -> bool:
+        return self.host.commits_elsewhere(self.review.repo.root if self.review else self.target())
+
+    def offers_commit(self) -> bool:
+        return self.can_commit() and not self.commits_elsewhere()
+
     def can_push(self) -> bool:
         return bool(
             not self.busy()
             and self._stage == "committed"
             and self._commit is not None
-            and (self._push_failed or bool(self._plan and self._plan.upstream))
+            and (self._push_failed or self._has_unpushed())
         )
 
+    def _has_unpushed(self) -> bool:
+        return bool(self._plan and self._plan.upstream and self._ahead)
+
     def finished(self) -> bool:
-        """Nothing left to do here: committed, and pushed when that is switched on."""
+        """Nothing left to do here: committed, and pushed when the branch has an upstream."""
         if self._stage == "committed":
-            return not self.host.option("push_after_commit")
+            return not self._push_failed and not self._has_unpushed()
         return self._stage == "pushed"
 
     def has_message(self) -> bool:
@@ -860,7 +874,8 @@ class ReviewTab(QWidget):
         self.status.track.setVisible(bool(steps) and self.width() >= COMPACT_WIDTH)
 
     def _update_primary(self, locked: bool, ready: bool):
-        commit_next = self.host.option("commit_after_apply")
+        elsewhere = self.commits_elsewhere()
+        commit_next = self.host.option("commit_after_apply") and not elsewhere
         push_next = self.host.option("push_after_commit")
         stage = self._stage
         done = False
@@ -869,6 +884,9 @@ class ReviewTab(QWidget):
             text = primary_text(commit_next and self.has_message(), push_next)
             enabled = ready and self.ack.isChecked()
             tip = "Apply to the working files · Ctrl+Enter"
+        elif stage == "applied" and elsewhere:
+            icon, text, done, enabled = "check", "Applied", True, False
+            tip = "Commit and push in your Git program. Patch2Repo notices it."
         elif stage == "applied":
             icon, text = "commit", "Commit and push" if push_next else "Commit"
             enabled = bool(self.review) and not (self._plan and self._plan.problem)
@@ -879,7 +897,9 @@ class ReviewTab(QWidget):
             )
         elif stage == "committed" and self.can_push():
             icon, text, enabled = "upload", "Push", True
-            tip = f"Push {self._commit.branch} to its upstream · Ctrl+Enter"
+            count = f"{self._ahead} commits on " if self._ahead > 1 else ""
+            place = self._plan.upstream if self._plan and self._plan.upstream else "its upstream"
+            tip = f"Push {count}{self._commit.branch} to {place} · Ctrl+Enter"
         else:
             icon, done, enabled = "check", True, False
             text = (
@@ -1322,25 +1342,47 @@ class ReviewTab(QWidget):
         """Pick up a patch that is in the working files but was not committed yet."""
         engine, patch, name = self.engine, self.patch, root.name
 
-        def done(result):
-            review, plan, committed = result
+        def work():
+            review, plan, committed = engine.pick_up(root, patch)
+            commit, ahead = None, 0
             if committed or plan.empty:
+                commit = engine.last_commit(root, plan.branch)
+                ahead = engine.unpushed(root, plan.branch)[1] if plan.branch else 0
+            return review, plan, commit, ahead
+
+        def done(result):
+            review, plan, commit, ahead = result
+            if commit and not (plan.upstream and ahead):
                 self.diff.clear("This patch is already applied and committed.")
-                self._status(f"Already applied and committed in {name}. Nothing left to commit.")
+                self._status(
+                    f"Already applied, committed and pushed in {name}. Nothing left to do."
+                    if plan.upstream
+                    else f"Already applied and committed in {name}. Nothing left to commit."
+                )
                 self.tabs.setCurrentIndex(TAB_LOG)
                 return
             self._accept_review(review)
             self._applied = True
-            self._stage = "applied"
+            self._stage = "committed" if commit else "applied"
             self._plan = plan
+            self._commit = commit
+            self._ahead = ahead
+            self._history = self._mark_history()
             self._show_commit_files(plan)
             self.commit_panel.set_target(self._target_name(), plan.branch, plan.upstream)
             self.commit_panel.show_problem(
                 plan.problem or "\n".join(plan.warnings), "error" if plan.problem else "warn"
             )
             step = "Commit and push" if self.host.option("push_after_commit") else "Commit"
+            finish = (
+                "Commit and push it in your Git program."
+                if self.commits_elsewhere()
+                else f"Click {step} to finish."
+            )
             self._status(
-                f"Already applied in {name}, but not committed yet. Click {step} to finish."
+                f"Already committed in {name}, but not pushed yet. {self._push_hint()}"
+                if commit
+                else f"Already applied in {name}, but not committed yet. {finish}"
             )
             self._controls()
 
@@ -1353,7 +1395,7 @@ class ReviewTab(QWidget):
 
         self._run(
             f"Already applied in {name}. Checking what is left to commit…",
-            lambda: engine.pick_up(root, patch),
+            work,
             done,
             failed,
             kind="read",
@@ -2342,7 +2384,7 @@ class ReviewTab(QWidget):
             return
         if not self._applied:
             self.apply()
-        elif self._stage == "applied":
+        elif self.offers_commit():
             self.commit()
         elif self.can_push():
             self.push()
@@ -2361,7 +2403,11 @@ class ReviewTab(QWidget):
         review, engine, host = self.review, self.engine, self.host
         self.review = None
         self.ack.setChecked(False)
-        self._chain = self.host.option("commit_after_apply") if chain is None else chain
+        if chain is None:
+            chain = self.host.option("commit_after_apply") and not self.host.commits_elsewhere(
+                review.repo.root
+            )
+        self._chain = chain
         self._wrote = str(review.repo.root)
         self._begin("apply")
 
@@ -2412,7 +2458,14 @@ class ReviewTab(QWidget):
                 self.commit(chained=True)
                 return
             step = "Commit and push" if self.host.option("push_after_commit") else "Commit"
-            message += f" Not committed yet: click {step}, or use your usual Git client."
+            if self.commits_elsewhere():
+                message += " Commit and push it in your Git program."
+                if self.host.option("close_after_apply"):
+                    message += " This tab closes afterwards."
+            else:
+                message += (
+                    f" Not committed yet: click {step} or use your Git client, then push here."
+                )
             self._status(self._with_todo(message), "ok")
             self._chain_end(True)
 
@@ -2484,27 +2537,38 @@ class ReviewTab(QWidget):
                     "so they were probably committed somewhere else.",
                     "warn",
                 )
-                self._stage = "committed"
                 self._status(
                     "Nothing to commit. These files already match the last commit.", "warn"
                 )
                 self._chain_end(False)
+                self.look_outside(force=True)
                 return
             self.commit_panel.show_problem("\n".join(plan.warnings), "warn")
             if plan.warnings and not self._confirm_commit(plan):
                 self._status("Commit cancelled. The patch stays applied.", "info")
                 self._chain_end(False)
                 return
+
+            def work():
+                result = engine.commit(review, text, plan)
+                try:
+                    return result, engine.unpushed(root, plan.branch)
+                except (PatchError, OSError) as exc:
+                    logging.getLogger("patch2repo").warning("Unpushed commits: %s", exc)
+                    return result, (plan.upstream, 1)
+
             self._run(
                 f"Committing {len(plan.paths)} files to {plan.branch}…",
-                lambda: engine.commit(review, text, plan),
+                work,
                 committed,
                 failed,
                 kind="write",
                 root=root,
             )
 
-        def committed(result: Committed):
+        def committed(outcome: tuple[Committed, tuple[str, int]]):
+            result, (upstream, self._ahead) = outcome
+            self._plan = dataclasses.replace(self._plan, upstream=upstream)
             self._commit = result
             self._stage = "committed"
             self._wrote = str(root)
@@ -2514,8 +2578,8 @@ class ReviewTab(QWidget):
             self.commit_panel.show_problem("")
             chained_push = self.host.option("push_after_commit")
             message = f"Committed {result.short} on {result.branch}: {result.subject}{note}"
-            if not chained_push and self._plan and self._plan.upstream:
-                message = f"{message.rstrip('.')}. Click Push to upload it."
+            if not chained_push and self._has_unpushed():
+                message = f"{message.rstrip('.')}. {self._push_hint()}"
             self._status(self._with_todo(message), "ok" if result.clean else "warn")
             if chained_push:
                 self.push(chained=True)
@@ -2538,6 +2602,87 @@ class ReviewTab(QWidget):
             root=root,
         )
 
+    def _push_hint(self) -> str:
+        if self.commits_elsewhere():
+            return "Push it in your Git program or click Push."
+        if self._ahead > 1:
+            return f"Click Push to upload {self._ahead} commits."
+        return "Click Push to upload it."
+
+    def _mark_history(self) -> tuple | None:
+        if not self.review:
+            return None
+        repo = self.review.repo
+        return history_mark(
+            repo.git_dir,
+            repo.branch.decode("utf-8", "replace").strip(),
+            self._plan.upstream if self._plan else "",
+        )
+
+    def look_outside(self, force: bool = False):
+        """Notice a commit or push of the applied patch made in another program."""
+        if self._looking or self.busy() or not self.engine or not self.review:
+            return
+        if not self._applied or self._stage not in ("applied", "committed"):
+            return
+        if not self.host.may_start(self, "read", str(self.review.repo.root)):
+            return
+        mark = self._mark_history()
+        if not force and mark == self._history:
+            return
+        self._history = mark
+        self._looking = True
+        engine, review, stage = self.engine, self.review, self._stage
+        job = Job(lambda: engine.progress(review, stage == "committed"), self)
+        self._render_jobs.add(job)
+
+        def finished():
+            if job.abandoned:
+                return
+            self._render_jobs.discard(job)
+            self._looking = False
+            job.deleteLater()
+            if self.busy() or self.review is not review or self._stage != stage:
+                self._history = None
+            elif job.error is not None:
+                logging.getLogger("patch2repo").info("Look for commits: %s", job.error)
+            else:
+                self._take_progress(job.value)
+            self.host.job_finished(self)
+
+        job.finished.connect(finished)
+        job.start()
+
+    def looks_at(self, root: str) -> bool:
+        return self._looking and same_root(self.review.repo.root if self.review else "", root)
+
+    def _take_progress(self, progress: Progress):
+        before = (self._stage, self._ahead)
+        if self._plan:
+            self._plan = dataclasses.replace(self._plan, upstream=progress.upstream)
+        self._ahead = progress.ahead
+        if progress.commit:
+            self._commit, self._stage = progress.commit, "committed"
+            self.commit_panel.show_problem("")
+        elif progress.left and self._stage == "applied":
+            files = "1 file is" if progress.left == 1 else f"{progress.left} files are"
+            self._status(f"Partly committed. {files} still uncommitted. Click Commit for the rest.")
+        if self._stage == "committed" and progress.upstream and not progress.ahead:
+            self._stage, self._push_failed = "pushed", False
+        if (self._stage, self._ahead) != before and self._stage != "applied":
+            commit = self._commit
+            self.commit_panel.show_result(f"Committed {commit.short} on {commit.branch}.")
+            message = f"Committed {commit.short} on {commit.branch}: {commit.subject.rstrip('.')}."
+            if self._stage == "pushed":
+                message += f" It is pushed to {progress.upstream}."
+            elif self._has_unpushed():
+                message += f" {self._push_hint()}"
+            else:
+                message += " Publish the branch once from your Git client to push it."
+            self._status(self._with_todo(message), "ok")
+        self._controls()
+        self.host.progress_seen(self)
+
     def _confirm_commit(self, plan: CommitPlan) -> bool:
         answer = QMessageBox.question(
             self,
@@ -2554,11 +2699,13 @@ class ReviewTab(QWidget):
                 self._chain_end(False)
             return False
         engine, root = self.engine, Path(self.repos.currentData() or self.review.repo.root)
+        branch = self._commit.branch
         self._begin("push")
 
         def pushed(result: Pushed):
             self._pushed = result
             self._push_failed = False
+            self._ahead = 0
             self._stage = "pushed"
             self.diagnostics.appendPlainText(f"\n{result.output}")
             self.commit_panel.show_result(
@@ -2581,7 +2728,7 @@ class ReviewTab(QWidget):
             f"Pushing {self._commit.branch} to {self._plan.upstream}…"
             if self._plan and self._plan.upstream
             else f"Pushing {self._commit.branch}…",
-            lambda: engine.push(root),
+            lambda: engine.push(root, branch),
             pushed,
             failed,
             kind="write",
@@ -2593,6 +2740,7 @@ class ReviewTab(QWidget):
         self._doing = ""
         self.apply_button.setMinimumWidth(0)
         wrote, self._wrote = self._wrote, ""
+        self._history = self._mark_history()
         self._controls()
         if wrote:
             self.repository_written.emit(wrote)

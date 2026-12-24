@@ -34,6 +34,16 @@ A push needs a branch that is already on the server. Publish a new branch once f
 
 If you would rather check the commit before it leaves your computer, leave **Push after commit** off. The main button then changes to **Push** after the commit.
 
+### Repositories you commit in Visual Studio
+
+If you commit and push some repositories in Visual Studio or another Git program, tell Patch2Repo once. Tick them in **Settings → Repositories**, or open the menu next to the main button and choose **Only apply in …** while a patch for that repository is open.
+
+- In these repositories the main button reads **Apply patch** and only changes the files. The commit message is copied, and **Copy commit message** copies it again.
+- All other repositories follow the switches above. One ZIP can contain both kinds, and **Apply all** treats each one correctly.
+- Leave the window open while you commit. Patch2Repo notices your commit and push, and with **Close when done** on, the tab closes by itself.
+
+If you committed but did not push yet, you can also click **Push** in Patch2Repo, or **Push all** for several repositories.
+
 ### Get patches from an AI agent (optional)
 
 The [code-patcher](https://github.com/flowden-dev/skills/blob/main/docs/code-patcher.md) skill teaches Claude, Codex and other coding agents to deliver changes as a ZIP for Patch2Repo.

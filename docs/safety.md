@@ -142,7 +142,8 @@ or rebases, index conflicts and a missing Git identity refuse the commit. Messag
 keep lines that start with `#`; only outer blank lines and trailing spaces are
 removed. Commit hooks and signing configured for the repository run as usual.
 
-Push runs `git push` for the current branch only when it has an upstream. It never
+Push runs `git push` for the current branch only when it has an upstream, and only while
+the branch of the commit is still checked out. It never
 forces, never sets an upstream and never fetches or merges. Push is the only
 operation that lets Git prompt for credentials, so a credential helper such as Git
 Credential Manager can show its sign-in window. Other Git calls keep prompts off.
