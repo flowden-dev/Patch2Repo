@@ -122,6 +122,11 @@ Notes are read once when a patch file is opened. A `__README.html` next to the
 patch is used only when its embedded report names the patch file. Report text is
 shown as escaped plain text with `code` spans.
 
+The report format belongs to the [code-patcher](https://github.com/flowden-dev/skills/blob/main/docs/code-patcher.md)
+skill. `notes.py` reads the JSON in the `report-data` script element and ignores fields it
+does not know. The [field list](https://github.com/flowden-dev/skills/blob/main/skills/code-patcher/SKILL.md#fields)
+describes the data.
+
 ## Status and progress
 
 Each tab ends with a `StatusBanner`; the start page has its own. A message with the tone

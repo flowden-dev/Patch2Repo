@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- The README and guides explain how to get patches from an AI agent with the code-patcher skill
+
 ## 1.5.0 (2026-12-24)
 
 ### Added

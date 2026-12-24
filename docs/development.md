@@ -92,7 +92,8 @@ Before announcing a Windows release, check on Windows 10 x64:
 6. Modify a reviewed file externally, then confirm Apply refuses the stale review
 7. Open another patch while busy; confirm it opens in a new tab without replacing the active one.
    Select three numbered patches in Explorer and open them together; confirm the tabs are in order.
-   Right-click a code-patcher ZIP and a folder of patches; confirm one tab per patch
+   Right-click a [code-patcher](https://github.com/flowden-dev/skills/blob/main/docs/code-patcher.md) ZIP
+   and a folder of patches; confirm one tab per patch
 8. Reinstall from a different folder; move the downloaded source and verify the menu still works
 9. Remove integration; check default associations, unrelated shortcuts and repositories remain intact
 10. Build and smoke-test the EXE; open it interactively and inspect syntax highlighting

@@ -32,6 +32,16 @@ A push needs a branch that is already on the server. Publish a new branch once f
 
 If you would rather check the commit before it leaves your computer, leave **Push after commit** off. The main button then changes to **Push** after the commit.
 
+### Get patches from an AI agent (optional)
+
+The [code-patcher](https://github.com/flowden-dev/skills/blob/main/docs/code-patcher.md) skill teaches Claude, Codex and other coding agents to deliver changes as a ZIP for Patch2Repo.
+
+1. [Install the skill](https://github.com/flowden-dev/skills#install) in your agent.
+2. Give the agent access to your repository and mention the skill in your request, for example: "Use code-patcher. Add a search field to the order list."
+3. Download the ZIP and open it as described below. You don't need to unpack it.
+
+The commit message is already filled in. With the switches above on, one click applies, commits and pushes the change.
+
 ## Handle a patch
 
 Right-click the patch, ZIP or folder in Explorer and choose **Open with Patch2Repo**.

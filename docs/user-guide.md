@@ -13,6 +13,17 @@ Opening a patch never applies it. Every patch gets its own tab, like in a browse
 
 Patch2Repo reads a ZIP archive directly, without extracting it. It takes the patches in the top-most folder that contains any, so a bundle that wraps everything in one folder works as well. The `changed-files` and `database-upgrades` folders of a delivery bundle are skipped. When the bundle has a `__README.html` report, its patches open in the order the report lists them, and each tab gets the summary, to-do list and commit message for its patch. Otherwise the order is by name, with numbers sorted naturally (`2-…` before `10-…`).
 
+The [code-patcher](https://github.com/flowden-dev/skills/blob/main/docs/code-patcher.md) skill for AI agents creates ZIPs in this layout:
+
+```text
+__README.html                        report with commit messages and to-dos
+shop-api.patch                       one patch per repository
+changed-files/                       complete copies of the changed files
+database-upgrades/                   SQL or migration scripts, only if a live database has to change
+```
+
+If a task needs another script that you run once, it has its own folder named after its purpose. Patch2Repo never runs scripts from a ZIP. The to-do list in the **Notes** tab says when to run them.
+
 Damaged members, encrypted members and files over 32 MiB are skipped with a note in the Log tab. The rest of the bundle still opens.
 
 ### Folders
@@ -78,6 +89,8 @@ Images are shown when they are in the patch or the repository. Nothing is loaded
 ![The Notes tab with a summary, a to-do list and checks](images/notes.png)
 
 If the patch comes with a `__README.html` delivery report that names it, the **Notes** tab shows the report's title, what changed, the to-do list, open issues, checks and the commit message. For a single patch file the report has to sit in the same folder; in a ZIP bundle it sits next to the patches. Reports for other patches are ignored. For `git format-patch` emails, the commit message comes from the email itself.
+
+code-patcher writes this report for you. If you want to create reports with your own tool, its [field list](https://github.com/flowden-dev/skills/blob/main/skills/code-patcher/SKILL.md#fields) describes the format.
 
 Required to-do items put a count on the tab. The first one is repeated in the status bar after Apply, the commit and the push.
 

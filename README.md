@@ -26,7 +26,7 @@ Patch2Repo is a Windows app for working with `.patch` files. Open one from Explo
 - Shows Markdown files formatted, changes included, with a button for the raw text
 - Walks through every change, file and patch with a single button or <kbd>F8</kbd>
 - Applies, commits and pushes in one click, or step by step if you prefer
-- Takes the commit message and to-do list from the report that comes with the patch
+- Takes the commit message and to-do list from the report in a [code-patcher](#use-it-with-an-ai-agent) ZIP
 - Lets you correct a file before applying and saves your edit back into the patch
 - Opens files in Visual Studio, VS Code or Notepad++ at the line you are looking at
 
@@ -41,6 +41,12 @@ You need Windows 10 or 11, [Python 3.11 to 3.13 (x64)](https://www.python.org/do
 The [getting started guide](docs/getting-started.md) shows the one-click setup and how to review a patch with the mouse or the keyboard.
 
 To run it without Python, build a standalone version with `Build-Windows.cmd`.
+
+## Use it with an AI agent
+
+[code-patcher](https://github.com/flowden-dev/skills/blob/main/docs/code-patcher.md) is a skill for Claude, Codex and other coding agents. The agent works in a copy of your repository and gives you a ZIP with the patches, commit messages and a to-do list. Right-click the ZIP and choose **Open with Patch2Repo**.
+
+You can install the skill from the [skills repository](https://github.com/flowden-dev/skills#install). It is optional: Patch2Repo also opens patches from `git diff` and `git format-patch`.
 
 ## What happens when you click Apply
 
