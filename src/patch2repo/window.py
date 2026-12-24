@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
-    QProgressBar,
     QPushButton,
     QStackedWidget,
     QTabBar,
@@ -89,6 +88,8 @@ KEYS = {
     "close_tab": "Ctrl+W",
     "help": "F1",
 }
+READY = "Ready. Open patches, drop them here, or right-click one in Explorer."
+STILL_WORKING = "Still working. You can close this as soon as it is done."
 OPTIONS = (
     ("confirm_when_reviewed", "Confirm when all files are reviewed", False),
     ("commit_after_apply", "Commit after apply", False),
@@ -149,12 +150,6 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self._build_header())
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 0)
-        self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(2)
-        self.progress.hide()
-        layout.addWidget(self.progress)
         self.stack = QStackedWidget()
         self.empty = EmptyState()
         self.empty.open_requested.connect(self.open_dialog)
@@ -437,7 +432,11 @@ class MainWindow(QMainWindow):
         has_tabs = self.tab_bar.count() > 0
         self.tab_bar.setVisible(has_tabs)
         self.no_tabs.setVisible(not has_tabs)
-        self.progress.setVisible(self._job is not None or self._loader is not None)
+        loading = self._job is not None or self._loader is not None
+        for status in (self.empty.status, *(t.status for t in self.tabs())):
+            status.set_loading(loading)
+        if not loading and self.empty.status.working:
+            self.empty.show_status(READY)
         for control in (self.open_button, self.empty.open_button, self.empty.folder_button):
             control.setEnabled(self._job is None)
         self.settings_button.setEnabled(self._job is None)
@@ -479,7 +478,7 @@ class MainWindow(QMainWindow):
         if tab is None:
             return False
         if tab._job is not None:
-            tab._status("Wait for the current operation to finish before closing.", "warn")
+            tab._status(STILL_WORKING, "warn")
             return False
         if not done and not tab.can_close():
             return False
@@ -816,7 +815,7 @@ class MainWindow(QMainWindow):
         def ready(result):
             self.engine, self.git_version = result
             self._git_searched = True
-            message = "Ready. Open patches, drop them here, or right-click one in Explorer."
+            message = READY
             tone = "info"
             if self.store.recovered:
                 message = (
@@ -831,7 +830,9 @@ class MainWindow(QMainWindow):
                     "Patch to Repo is now Patch2Repo. Your settings, repositories and recovery "
                     "copies moved to the new data folder."
                 )
-            if not self.tabs():
+            # an error from opening a patch meanwhile matters more than a greeting
+            greeting = self._loader is None and self.empty.status.tone not in ("warn", "error")
+            if not self.tabs() and (tone == "warn" or greeting):
                 self.empty.show_status(message, tone)
             self._update_empty_state()
             for tab in self.tabs():
@@ -929,6 +930,8 @@ class MainWindow(QMainWindow):
         path = Path(self._loads.popleft())
         job = Job(lambda: expand(path), self)
         self._loader = job
+        if not self.tabs():
+            self.empty.show_status(f"Opening {path.name}…", "busy")
 
         def finished():
             self._loader = None
@@ -1240,7 +1243,13 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         if self._job is not None or any(tab._job is not None for tab in self.tabs()):
-            self._status("Wait for the current operation to finish before closing.", "warn")
+            busy = next((tab for tab in self.tabs() if tab._job is not None), None)
+            if busy is not None and self._job is None and self.current_tab()._job is None:
+                self.select_tab(busy)
+            if self.current_tab() is None:
+                self.empty.status.note(STILL_WORKING, "warn")
+            else:
+                self._status(STILL_WORKING, "warn")
             event.ignore()
             return
         if not self._closing_done:

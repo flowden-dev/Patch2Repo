@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 from PySide6.QtCore import QByteArray, QPoint, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QIcon, QIconEngine, QPainter, QPixmap
+from PySide6.QtGui import QColor, QIcon, QIconEngine, QPainter, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 from .theme import C
@@ -241,3 +241,38 @@ def pixmap(name: str, tone: str = "dim", size: int = 16, scale: float = 1.0) -> 
     return _Engine(name, TONES.get(tone, tone), None).scaledPixmap(
         QSize(size, size), QIcon.Mode.Normal, QIcon.State.Off, scale
     )
+
+
+SPINNER_FRAMES = 24
+
+
+@lru_cache(maxsize=16)
+def spinner(tone: str = "signal", size: int = 16, scale: float = 1.0) -> tuple[QPixmap, ...]:
+    """One turn of a working ring: a faint circle with a bright arc running around it."""
+    frames = []
+    width = size / 8
+    area = QRectF(width, width, size - 2 * width, size - 2 * width)
+    for i in range(SPINNER_FRAMES):
+        frame = QPixmap(round(size * scale), round(size * scale))
+        frame.setDevicePixelRatio(scale)
+        frame.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(frame)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = QColor(TONES.get(tone, tone))
+        faint = QColor(color)
+        faint.setAlpha(60)
+        painter.setPen(QPen(faint, width))
+        painter.drawEllipse(area)
+        painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawArc(area, round((90 - i * 360 / SPINNER_FRAMES) * 16), -110 * 16)
+        painter.end()
+        frames.append(frame)
+    return tuple(frames)
+
+
+def spinner_icon(frame: int, tone: str = "signal", size: int = 16, scale: float = 1.0) -> QIcon:
+    image = spinner(tone, size, scale)[frame % SPINNER_FRAMES]
+    result = QIcon(image)
+    # the button is disabled while it works, and its spinner must not turn gray
+    result.addPixmap(image, QIcon.Mode.Disabled)
+    return result

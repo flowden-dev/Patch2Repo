@@ -125,6 +125,9 @@ Open a patch with a README that has images, tables and badges. Compare the forma
 100% and 150% scaling, switch to Raw text and back in the middle of the review, then edit the
 file and confirm the preview follows the cursor.
 
+Push to a real remote and watch the bar at the bottom and the main button: both must keep
+moving until the push is done. Try to close the window during the push.
+
 Toggle Close when done, restart and confirm it is remembered. A verified
 apply (and commit, when Commit after apply is on) closes the tab when enabled; a
 failed check, apply, commit or push must remain visible. The window closes only

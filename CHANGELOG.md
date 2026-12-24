@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.5.0 (2026-12-24)
+
+### Added
+
+- An animation while work is running: a spinner, a moving line and the elapsed time in the status bar
+- The status bar lists Apply, Commit and Push and marks the finished steps
+- After the last step, the status bar says that you can close the window
+
+### Changed
+
+- The status bar is now at the bottom of the window
+- Green in the status bar now means that an action worked. Hints about the next click are blue
+- The main button shows Applying, Committing or Pushing with a spinner while that step runs
+
+### Fixed
+
+- During a push, the main button showed a green Committed and looked finished
+- A message during a running step, such as a refused close, replaced the progress message for good
+- The Ready message at startup could cover the error of a patch that did not open
+
 ## 1.4.0 (2026-12-22)
 
 ### Added

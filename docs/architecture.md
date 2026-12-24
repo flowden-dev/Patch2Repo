@@ -122,6 +122,16 @@ Notes are read once when a patch file is opened. A `__README.html` next to the
 patch is used only when its embedded report names the patch file. Report text is
 shown as escaped plain text with `code` spans.
 
+## Status and progress
+
+Each tab ends with a `StatusBanner`; the start page has its own. A message with the tone
+`busy` starts its animation and any other message ends it. Remarks during a running job,
+such as a refused close, go through `note` and give way to the running message after a
+moment, so they never stop the animation.
+
+`ReviewTab._doing` names the running step from the click until the chain ends. The main
+button and the step list read it, so a chain never looks finished between two steps.
+
 ## Formatted Markdown
 
 `markdown.py` parses both sides with markdown-it-py, whose tokens carry source line

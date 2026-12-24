@@ -79,7 +79,7 @@ Images are shown when they are in the patch or the repository. Nothing is loaded
 
 If the patch comes with a `__README.html` delivery report that names it, the **Notes** tab shows the report's title, what changed, the to-do list, open issues, checks and the commit message. For a single patch file the report has to sit in the same folder; in a ZIP bundle it sits next to the patches. Reports for other patches are ignored. For `git format-patch` emails, the commit message comes from the email itself.
 
-Required to-do items put a count on the tab. The first one is repeated in the status line after Apply, the commit and the push.
+Required to-do items put a count on the tab. The first one is repeated in the status bar after Apply, the commit and the push.
 
 **Copy commit message** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>) puts the message on the clipboard. After a verified apply it is copied automatically; you can turn that off in **Settings → Commit**.
 
@@ -121,7 +121,15 @@ A commit contains only the files of that patch, including deletions and new file
 
 A commit is refused while HEAD is detached, during a merge or rebase, or when Git does not know your name and email yet. If the files already match the last commit, for example because you committed them in another client, nothing is committed. Commit hooks run as usual; when a hook rejects the commit, files Patch2Repo marked for adding are unmarked again.
 
-**Push** sends the branch to its upstream with a plain `git push`. Patch2Repo never forces a push and never creates an upstream. A branch without one has to be published once from your Git client. When the remote has commits you do not have, the push stops and your commit stays local. Click **Push** to retry a failed push. Git's credential helper handles sign-in; Git Credential Manager may show its sign-in window the first time.
+**Push** sends the branch to its upstream with a plain `git push`. Patch2Repo never forces a push and never creates an upstream. A branch without one has to be published once from your Git client. When the remote has commits you do not have, the push stops and your commit stays local. Click **Push** to retry a failed push.
+
+### Status bar
+
+The bar at the bottom of the window says what happened last: green for an action that worked, blue for a hint, amber for something to check, red for a failure. While work is running, it shows a spinner, a moving line and, after two seconds, the elapsed time. The main button names the running step, for example **Pushing…**.
+
+Once you click Apply, the right side of the bar lists **Apply**, **Commit** and **Push** with a check for every finished step. Push is left out when the branch has no upstream and **Push after commit** is off. The list is hidden in narrow windows.
+
+The window and the patch cannot be closed while a step is running. After the last step, the bar tells you when you can close the window. Git's credential helper handles sign-in; Git Credential Manager may show its sign-in window the first time.
 
 The menu next to the main button has four switches, also in **Settings → Commit**. All are off at first:
 

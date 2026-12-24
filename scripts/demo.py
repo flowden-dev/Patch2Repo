@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import QApplication
 from patch2repo.app import configure
 from patch2repo.components import ROLE_LABEL, mono
 from patch2repo.dialogs import SettingsDialog, ShortcutsDialog
+from patch2repo.engine import Engine
 from patch2repo.storage import Store
 from patch2repo.theme import C
 from patch2repo.window import TAB_COMMIT, TAB_NOTES, MainWindow
@@ -402,6 +404,17 @@ def main():
     with tempfile.TemporaryDirectory(prefix="patch2repo-demo-") as temporary:
         folder = Path(temporary)
         hub_repo, packer, bundle, others = build(folder)
+        remote = folder / "remote.git"
+        git(packer, "init", "-q", "--bare", str(remote))
+        git(packer, "remote", "add", "origin", str(remote))
+        git(packer, "push", "-qu", "origin", "main")
+        push = Engine.push
+
+        def slow_push(engine, root):
+            time.sleep(3)
+            return push(engine, root)
+
+        Engine.push = slow_push
         store = Store(folder / "settings")
         for repo in (*others[:3], packer, hub_repo, *others[3:]):
             store.remember(repo)
@@ -465,7 +478,7 @@ def main():
 
         def tick():
             tabs = window.tabs()
-            if not window.idle() or len(tabs) < 2:
+            if len(tabs) < 2 or (state["step"] != 4 and not window.idle()):
                 return
             if not all(t.review and t.diff.rendered.left for t in tabs):
                 return
@@ -512,6 +525,14 @@ def main():
             elif step == 3 and packs._applied:
                 packs.set_page(TAB_COMMIT)
                 save("commit.png")
+                packs.set_page(0)
+                window.set_option("push_after_commit", True)
+                packs.commit()
+                state["step"] = 4
+            elif step == 4 and packs._doing == "push" and packs.status.elapsed.text():
+                save("push.png")
+                state["step"] = 5
+            elif step == 5 and packs.stage == "pushed":
                 timer.stop()
                 window.close()
                 app.quit()
@@ -521,7 +542,7 @@ def main():
         timer.start(120)
         QTimer.singleShot(40000, app.quit)
         app.exec()
-    if len(shots) < 8:
+    if len(shots) < 9:
         print("Screenshot capture did not complete.", file=sys.stderr)
         return 1
     for shot in shots:

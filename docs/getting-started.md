@@ -42,6 +42,10 @@ Right-click the patch, ZIP or folder in Explorer and choose **Open with Patch2Re
 2. The review box ticks itself. If you left that switch off, tick it yourself.
 3. Click **Apply, commit and push**.
 
+The bar at the bottom of the window shows what is running and which step comes next. While it moves, wait: a push can take a few seconds. It turns green when everything is done and red when something went wrong.
+
+![A push is running: the main button and the bar at the bottom show it](images/push.png)
+
 With **Close when done** on, the patch closes after the push. It stays open if something went wrong or if its report has a required to-do, such as a database script to run.
 
 A patch with a single change counts as reviewed as soon as it is shown, so the main button is ready right away.

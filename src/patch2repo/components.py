@@ -6,8 +6,18 @@ import html
 import re
 from pathlib import PurePosixPath
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtCore import (
+    QElapsedTimer,
+    QEvent,
+    QPoint,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -162,8 +172,68 @@ class SearchField(QLineEdit):
         self._icon.paint(painter, QRect(10, (self.height() - size) // 2, size, size))
 
 
+class StepTrack(QWidget):
+    """Apply, Commit and Push with the state of each, so an open step is visible."""
+
+    ICONS = {
+        "done": ("check-circle", "ok"),
+        "failed": ("x-circle", "error"),
+        "open": ("ring", "dim"),
+    }
+    COLORS = {"done": C.ADDED, "failed": C.REMOVED, "open": C.DIM, "active": C.SIGNAL}
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.steps: tuple[tuple[str, str], ...] = ()
+        self.frame = 0
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.hide()
+
+    def set_steps(self, steps):
+        steps = tuple(steps)
+        if steps == self.steps:
+            return
+        self.steps = steps
+        self.setAccessibleName(", ".join(f"{name}: {state}" for name, state in steps))
+        self.updateGeometry()
+        self.update()
+
+    def set_frame(self, frame: int):
+        self.frame = frame
+        if any(state == "active" for _, state in self.steps):
+            self.update()
+
+    def _widths(self) -> list[int]:
+        metrics = QFontMetrics(mono(9, True))
+        return [22 + metrics.horizontalAdvance(name) for name, _ in self.steps]
+
+    def sizeHint(self):
+        widths = self._widths()
+        return QSize(sum(widths) + 26 * max(0, len(widths) - 1), 18)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        scale = self.devicePixelRatioF()
+        x = 0
+        for i, ((name, state), width) in enumerate(zip(self.steps, self._widths(), strict=True)):
+            if i:
+                painter.setPen(QPen(QColor(C.LINE_STRONG), 1))
+                painter.drawLine(x + 6, 9, x + 19, 9)
+                x += 26
+            if state == "active":
+                frame = icons.spinner("signal", 16, scale)[self.frame % icons.SPINNER_FRAMES]
+                painter.drawPixmap(x, 1, frame)
+            else:
+                painter.drawPixmap(x, 1, icons.pixmap(*self.ICONS[state], 16, scale))
+            painter.setFont(mono(9, state == "active"))
+            painter.setPen(QColor(self.COLORS[state]))
+            painter.drawText(QRect(x + 22, 0, width, 18), Qt.AlignmentFlag.AlignVCenter, name)
+            x += width
+
+
 class StatusBanner(QFrame):
-    """One-line terminal-style status: [TAG] message."""
+    """The status bar: what happened last, or an animation while something is running."""
 
     TAGS = {"info": "info", "ok": "done", "warn": "note", "error": "fail", "busy": "work"}
     ICONS = {
@@ -171,15 +241,18 @@ class StatusBanner(QFrame):
         "ok": ("check-circle", "ok"),
         "warn": ("alert", "warn"),
         "error": ("x-circle", "error"),
-        "busy": ("scan", "signal"),
     }
+    INTERVAL = 40
+    NOTE_TIME = 4000
+
+    ticked = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("status")
         self.setProperty("tone", "info")
         row = QHBoxLayout(self)
-        row.setContentsMargins(10, 7, 10, 7)
+        row.setContentsMargins(14, 8, 14, 7)
         row.setSpacing(8)
         self.icon = QLabel()
         self.icon.setFixedSize(16, 16)
@@ -189,25 +262,117 @@ class StatusBanner(QFrame):
         self.label.setTextFormat(Qt.TextFormat.PlainText)
         self.label.setWordWrap(True)
         self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.elapsed = QLabel()
+        self.elapsed.setObjectName("statusTime")
+        self.track = StepTrack()
         row.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignTop)
         row.addWidget(self.tag, 0, Qt.AlignmentFlag.AlignTop)
         row.addWidget(self.label, 1)
+        row.addWidget(self.elapsed, 0, Qt.AlignmentFlag.AlignTop)
+        row.addSpacing(6)
+        row.addWidget(self.track, 0, Qt.AlignmentFlag.AlignTop)
         self.tone = ""
+        self.loading = False
+        self._frame = 0
+        self._shown = ""
+        self._message = ""
+        self._clock = QElapsedTimer()
+        self._timer = QTimer(self)
+        self._timer.setInterval(self.INTERVAL)
+        self._timer.timeout.connect(self._tick)
+        self._note = QTimer(self)
+        self._note.setSingleShot(True)
+        self._note.timeout.connect(self._end_note)
         self.set("Starting…", "busy")
 
+    @property
+    def working(self) -> bool:
+        return self.tone == "busy"
+
     def set(self, text: str, tone: str = "info"):
-        if tone != self.tone:
-            self.tone = tone
-            self.setProperty("tone", "info" if tone == "busy" else tone)
-            name, color = self.ICONS[tone]
-            self.icon.setPixmap(icons.pixmap(name, color, 16, self.devicePixelRatioF()))
+        self._note.stop()
+        self.tone = tone
+        self._message = text
+        self.elapsed.clear()
+        if tone == "busy":
+            self._clock.start()
+        self._show(text, tone)
+        self._animate()
+
+    def note(self, text: str, tone: str = "info"):
+        """A remark while work is running. The running work comes back after a moment."""
+        self._show(text, tone)
+        self._note.start(self.NOTE_TIME)
+
+    def set_loading(self, loading: bool):
+        """Work of the window itself, such as opening files: only the line moves."""
+        if loading != self.loading:
+            self.loading = loading
+            self._animate()
+
+    def _end_note(self):
+        self._show(self._message, self.tone)
+
+    def _show(self, text: str, tone: str):
+        if tone != self._shown:
+            self._shown = tone
+            self.setProperty("tone", tone)
             self.tag.setText(self.TAGS[tone])
-            self.style().unpolish(self)
-            self.style().polish(self)
-            for child in (self.tag, self.label):
-                self.style().unpolish(child)
-                self.style().polish(child)
+            for widget in (self, self.tag, self.label):
+                self.style().unpolish(widget)
+                self.style().polish(widget)
         self.label.setText(text)
+        self._draw_icon()
+
+    def _draw_icon(self):
+        scale = self.devicePixelRatioF()
+        if self.working:
+            color = "warn" if self._shown == "warn" else "signal"
+            frame = icons.spinner(color, 16, scale)[self._frame % icons.SPINNER_FRAMES]
+            self.icon.setPixmap(frame)
+        else:
+            self.icon.setPixmap(icons.pixmap(*self.ICONS[self._shown], 16, scale))
+
+    def _animate(self):
+        if self.working or self.loading:
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            self._timer.stop()
+        self.update()
+
+    def _tick(self):
+        self._frame += 1
+        if self.working:
+            self._draw_icon()
+            seconds = self._clock.elapsed() // 1000
+            text = ""
+            if seconds >= 2:
+                text = f"{seconds} s" if seconds < 60 else f"{seconds // 60}:{seconds % 60:02}"
+            if text != self.elapsed.text():
+                self.elapsed.setText(text)
+            self.track.set_frame(self._frame)
+            self.ticked.emit(self._frame)
+        self.update(0, 0, self.width(), 3)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.working and not self.loading:
+            return
+        # a band of light that runs along the upper edge, once in about 1.6 seconds
+        turn = 1600 // self.INTERVAL
+        length = max(160, self.width() // 4)
+        start = (self._frame % turn) / turn * (self.width() + length) - length
+        light = QLinearGradient(start, 0, start + length, 0)
+        color = QColor(C.SIGNAL)
+        clear = QColor(color)
+        clear.setAlpha(0)
+        light.setColorAt(0, clear)
+        light.setColorAt(0.75, color)
+        light.setColorAt(1, clear)
+        painter = QPainter(self)
+        painter.fillRect(QRectF(0, 0, self.width(), 2), QColor(C.SIGNAL_LINE))
+        painter.fillRect(QRectF(start, 0, length, 2), light)
 
 
 class ScanStrip(QWidget):
@@ -561,11 +726,15 @@ class EmptyState(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        outer = QVBoxLayout(self)
+        frame = QVBoxLayout(self)
+        frame.setContentsMargins(0, 0, 0, 0)
+        frame.setSpacing(0)
+        outer = QVBoxLayout()
         outer.setContentsMargins(24, 16, 24, 16)
+        frame.addLayout(outer, 1)
         self.status = StatusBanner()
         self.status.hide()
-        outer.addWidget(self.status)
+        frame.addWidget(self.status)
         outer.addStretch(3)
         column = QVBoxLayout()
         column.setSpacing(10)

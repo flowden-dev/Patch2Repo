@@ -129,14 +129,15 @@ QWidget#paneHeader {{ background: {C.PANEL}; border-bottom: 1px solid {C.LINE}; 
 QWidget#paneSide {{ background: transparent; }}
 QLabel#diffNote {{ font-family: {m}; font-size: 8.5pt; color: {C.FAINT}; background: {C.PANEL}; border-top: 1px solid {C.LINE}; padding: 5px 10px; }}
 
-QFrame#status {{ border-radius: 4px; border: 1px solid {C.LINE}; background: {C.PANEL}; }}
-QFrame#status[tone="info"] {{ border-color: {C.SIGNAL_LINE}; background: #0a1820; }}
+QFrame#status {{ border: 0; border-top: 1px solid {C.LINE}; background: {C.PANEL}; }}
+QFrame#status[tone="busy"] {{ border-color: {C.SIGNAL_LINE}; background: {C.SIGNAL_SOFT}; }}
 QFrame#status[tone="ok"] {{ border-color: #1d5a40; background: #0a1a14; }}
 QFrame#status[tone="warn"] {{ border-color: #6a4c18; background: #1a140a; }}
 QFrame#status[tone="error"] {{ border-color: #6b2033; background: #1c0b11; }}
 QFrame#status QLabel {{ background: transparent; }}
 QLabel#statusTag {{ font-family: {m}; font-size: 8.5pt; font-weight: 700; padding: 0 2px; }}
-QFrame#status[tone="info"] QLabel#statusTag {{ color: {C.SIGNAL}; }}
+QFrame#status[tone="info"] QLabel#statusTag, QFrame#status[tone="busy"] QLabel#statusTag {{ color: {C.SIGNAL}; }}
+QLabel#statusTime {{ font-family: {m}; font-size: 9pt; color: {C.SIGNAL}; }}
 QFrame#status[tone="ok"] QLabel#statusTag {{ color: {C.ADDED}; }}
 QFrame#status[tone="warn"] QLabel#statusTag {{ color: {C.AMBER}; }}
 QFrame#status[tone="error"] QLabel#statusTag {{ color: {C.REMOVED}; }}
@@ -165,6 +166,7 @@ QPushButton#primary:hover {{ background: #7debff; }}
 QPushButton#primary:pressed {{ background: #2bc4e2; }}
 QPushButton#primary:focus {{ border: 1px solid #ffffff; }}
 QPushButton#primary:disabled {{ background: #0d2029; color: #3d6676; border-color: #163846; }}
+QPushButton#primary[state="working"]:disabled {{ background: {C.SIGNAL_SOFT}; color: {C.SIGNAL}; border-color: {C.SIGNAL_LINE}; }}
 QPushButton#primary[state="applied"]:disabled, QPushButton#primary[state="done"]:disabled {{ background: {C.ADDED_SOFT}; color: {C.ADDED}; border-color: #1d5a40; }}
 QToolButton#options {{ background: {C.RAISED}; border: 1px solid {C.LINE_STRONG}; padding: 8px 6px; }}
 QToolButton#options:hover {{ border-color: {C.SIGNAL_LINE}; }}
@@ -245,8 +247,6 @@ QCheckBox::indicator:disabled {{ background: {C.PANEL}; border-color: {C.LINE}; 
 QCheckBox:disabled {{ color: {C.FAINT}; }}
 QCheckBox#ack[ready="true"] {{ color: {C.SIGNAL}; }}
 
-QProgressBar {{ background: transparent; border: 0; }}
-QProgressBar::chunk {{ background: {C.SIGNAL}; }}
 
 QMenu {{ background: {C.PANEL}; border: 1px solid {C.LINE_STRONG}; padding: 5px; }}
 QMenu::item {{ padding: 6px 28px 6px 10px; border-radius: 3px; }}

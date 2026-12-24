@@ -82,6 +82,7 @@ from .widgets import DiffView, SourceEditor
 TAB_COMPARE, TAB_SOURCE, TAB_NOTES, TAB_COMMIT, TAB_LOG = range(5)
 COMPACT_WIDTH = 1200
 STAGES = ("review", "applied", "committed", "pushed")
+WORKING = {"apply": "Applying", "commit": "Committing", "push": "Pushing"}
 NEXT_LABELS = ("Next change", "Next file", "Next patch", "Back to start")
 
 
@@ -173,6 +174,8 @@ class ReviewTab(QWidget):
         self._revalidate_wanted = False
         self._last_backup: Path | None = None
         self._editing: tuple[int, object] | None = None
+        self._doing = ""
+        self._failed = ""
         self._switching = False
         self._build()
         self.host.apply_view_settings(self)
@@ -186,11 +189,15 @@ class ReviewTab(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+        self.status = StatusBanner()
+        self.status_label = self.status.label
+        self.status.ticked.connect(self._spin)
         layout.addWidget(self._build_strip())
         self.workspace = self._build_workspace()
         layout.addWidget(self.workspace, 1)
         self.dock = self._build_dock()
         layout.addWidget(self.dock)
+        layout.addWidget(self.status)
         self._controls()
 
     def _tool(self, icon_name, tip, slot, tone="dim", text="", object_name="ghost"):
@@ -285,9 +292,6 @@ class ReviewTab(QWidget):
         for button in (self.detect_button, self.check_button, self.add_button, self.folder_button):
             row.addWidget(button)
         column.addLayout(row)
-        self.status = StatusBanner()
-        self.status_label = self.status.label
-        column.addWidget(self.status)
         return strip
 
     def _build_workspace(self):
@@ -638,8 +642,48 @@ class ReviewTab(QWidget):
         return self._stage
 
     def _status(self, text, tone="info"):
-        self.status.set(text, tone)
+        if self._job is not None and tone != "busy":
+            self.status.note(text, tone)
+        else:
+            self.status.set(text, tone)
         self.changed.emit()
+
+    def _spin(self, frame: int):
+        if self._doing:
+            self.apply_button.setIcon(
+                icons.spinner_icon(frame, "signal", 16, self.devicePixelRatioF())
+            )
+
+    def _begin(self, step: str):
+        """Name the step that runs now: apply, commit or push."""
+        if not self._doing:
+            self.apply_button.setMinimumWidth(self.apply_button.width())
+        self._doing = step
+        self._failed = ""
+
+    def _fail(self):
+        self._failed = self._doing
+
+    def steps(self) -> tuple[tuple[str, str], ...]:
+        """Apply, Commit and Push with their state, once the patch is being applied."""
+        done = STAGES.index(self._stage)
+        if not done and not self._doing and not self._failed:
+            return ()
+        found = []
+        for i, name in enumerate(("apply", "commit", "push"), 1):
+            if name == self._doing:
+                state = "active"
+            elif i <= done:
+                state = "done"
+            elif name == self._failed:
+                state = "failed"
+            else:
+                state = "open"
+            found.append((name.capitalize(), state))
+        upstream = bool(self._plan and self._plan.upstream)
+        if found[2][1] == "open" and not upstream and not self.host.option("push_after_commit"):
+            found.pop()
+        return tuple(found)
 
     def busy(self) -> bool:
         return self._job is not None or self._pending is not None
@@ -782,7 +826,13 @@ class ReviewTab(QWidget):
         )
         self._update_review_progress()
         self._update_raw_button()
+        self._update_steps()
         self.changed.emit()
+
+    def _update_steps(self):
+        steps = self.steps()
+        self.status.track.set_steps(steps)
+        self.status.track.setVisible(bool(steps) and self.width() >= COMPACT_WIDTH)
 
     def _update_primary(self, locked: bool, ready: bool):
         commit_next = self.host.option("commit_after_apply")
@@ -811,6 +861,10 @@ class ReviewTab(QWidget):
                 "Pushed" if stage == "pushed" else "Committed" if stage == "committed" else "Done"
             )
             tip = ""
+        if self._doing:
+            text, enabled, done = f"{WORKING[self._doing]}…", False, False
+            tip = "Please wait until this is done"
+            icon = "working"
         enabled = enabled and not locked
         self.apply_button.setEnabled(enabled)
         self.apply_button.setToolTip(tip)
@@ -818,13 +872,18 @@ class ReviewTab(QWidget):
         if self.apply_button.text() != f" {text}":
             self.apply_button.setText(f" {text}")
         state = "done" if done else ("applied" if self._applied and not enabled else "")
+        if self._doing:
+            state = "working"
         if (
             self.apply_button.property("state") != state
             or self.apply_button.property("icon") != icon
         ):
             self.apply_button.setProperty("state", state)
             self.apply_button.setProperty("icon", icon)
-            self.apply_button.setIcon(icons.icon(icon, "void" if not done else "ok"))
+            if icon == "working":
+                self._spin(0)
+            else:
+                self.apply_button.setIcon(icons.icon(icon, "void" if not done else "ok"))
             self.apply_button.style().unpolish(self.apply_button)
             self.apply_button.style().polish(self.apply_button)
 
@@ -899,6 +958,8 @@ class ReviewTab(QWidget):
             else:
                 success(job.value)
             job.deleteLater()
+            if not self.busy() and self.status.working:
+                self._status("Done.")
             self._controls()
             if self._revalidate_wanted and not self.busy():
                 self._revalidate_wanted = False
@@ -1240,7 +1301,7 @@ class ReviewTab(QWidget):
         self._status(
             f"Fits {name} on {review.repo.branch_label}. Click Next change (F8) to walk through {count} {files}."
             + (" Git reported warnings, see Log." if review.diagnostics else ""),
-            "warn" if review.diagnostics or not saved else "ok",
+            "warn" if review.diagnostics or not saved else "info",
         )
         if not saved:
             self._status(
@@ -1494,7 +1555,7 @@ class ReviewTab(QWidget):
                     f"All {total} files reviewed. Click {step}."
                     if self.ack.isChecked()
                     else f"All {total} files reviewed. Tick the box at the bottom right, then click {step}.",
-                    "ok",
+                    "info",
                 )
         self.update_next_label()
         self.changed.emit()
@@ -2191,6 +2252,7 @@ class ReviewTab(QWidget):
         self.ack.setChecked(False)
         self._chain = self.host.option("commit_after_apply") if chain is None else chain
         self._wrote = str(review.repo.root)
+        self._begin("apply")
 
         def work():
             applied = engine.apply(review)
@@ -2240,11 +2302,12 @@ class ReviewTab(QWidget):
             self._chain_end(True)
 
         def failed(error):
+            self._fail()
             self._status(str(error).splitlines()[0], "error")
             self._chain_end(False)
 
         return self._run(
-            "Rechecking, saving recovery copies and applying…",
+            f"Applying to {review.repo.root.name}…",
             work,
             done,
             failed,
@@ -2279,6 +2342,7 @@ class ReviewTab(QWidget):
             self._chain_end(False)
             return False
         review, engine, root = self.review, self.engine, self.review.repo.root
+        self._begin("commit")
 
         def planned(plan: CommitPlan):
             self._plan = plan
@@ -2287,6 +2351,7 @@ class ReviewTab(QWidget):
             if plan.problem:
                 self.commit_panel.show_problem(plan.problem, "error")
                 self.tabs.setCurrentIndex(TAB_COMMIT)
+                self._fail()
                 self._status(plan.problem, "error")
                 self._chain_end(False)
                 return
@@ -2324,18 +2389,18 @@ class ReviewTab(QWidget):
             note = "" if result.clean else " A commit hook changed some files afterwards, see Log."
             self.commit_panel.show_result(f"Committed {result.short} on {result.branch}.")
             self.commit_panel.show_problem("")
-            self._status(
-                self._with_todo(
-                    f"Committed {result.short} on {result.branch}: {result.subject}{note}"
-                ),
-                "ok" if result.clean else "warn",
-            )
-            if self.host.option("push_after_commit"):
+            chained_push = self.host.option("push_after_commit")
+            message = f"Committed {result.short} on {result.branch}: {result.subject}{note}"
+            if not chained_push and self._plan and self._plan.upstream:
+                message = f"{message.rstrip('.')}. Click Push to upload it."
+            self._status(self._with_todo(message), "ok" if result.clean else "warn")
+            if chained_push:
                 self.push(chained=True)
                 return
             self._chain_end(True)
 
         def failed(error):
+            self._fail()
             self.commit_panel.show_problem(str(error), "error")
             self.tabs.setCurrentIndex(TAB_COMMIT)
             self._status(str(error).splitlines()[0], "error")
@@ -2366,6 +2431,7 @@ class ReviewTab(QWidget):
                 self._chain_end(False)
             return False
         engine, root = self.engine, Path(self.repos.currentData() or self.review.repo.root)
+        self._begin("push")
 
         def pushed(result: Pushed):
             self._pushed = result
@@ -2375,17 +2441,23 @@ class ReviewTab(QWidget):
             self.commit_panel.show_result(
                 f"Committed {self._commit.short} on {result.branch} and pushed to {result.upstream}."
             )
-            self._status(self._with_todo(f"Pushed {result.branch} to {result.upstream}."), "ok")
+            message = f"Pushed {result.branch} to {result.upstream}."
+            if self.host.tab_count() == 1 and not (self.notes and self.notes.required):
+                message += " Everything is done, you can close the window."
+            self._status(self._with_todo(message), "ok")
             self._chain_end(True)
 
         def failed(error):
+            self._fail()
             self._push_failed = True
             self.commit_panel.show_problem(str(error), "error")
             self._status(str(error).splitlines()[0] + " Click Push to try again.", "error")
             self._chain_end(False)
 
         return self._run(
-            f"Pushing {self._commit.branch}…",
+            f"Pushing {self._commit.branch} to {self._plan.upstream}…"
+            if self._plan and self._plan.upstream
+            else f"Pushing {self._commit.branch}…",
             lambda: engine.push(root),
             pushed,
             failed,
@@ -2395,6 +2467,8 @@ class ReviewTab(QWidget):
 
     def _chain_end(self, success: bool):
         self._chain = False
+        self._doing = ""
+        self.apply_button.setMinimumWidth(0)
         wrote, self._wrote = self._wrote, ""
         self._controls()
         if wrote:
@@ -2410,6 +2484,7 @@ class ReviewTab(QWidget):
             if self.width() >= COMPACT_WIDTH
             else Qt.ToolButtonStyle.ToolButtonIconOnly
         )
+        self._update_steps()
 
     def eventFilter(self, watched, event):
         if watched is self.files.viewport() and event.type() == QEvent.Type.MouseButtonPress:
