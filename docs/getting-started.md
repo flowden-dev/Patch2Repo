@@ -44,6 +44,20 @@ If you commit and push some repositories in Visual Studio or another Git program
 
 If you committed but did not push yet, you can also click **Push** in Patch2Repo, or **Push all** for several repositories.
 
+### Repositories other people push to
+
+Before it applies a patch, Patch2Repo asks the server whether your branch is missing commits. If nothing is missing, you don't notice the check. Otherwise you decide:
+
+![The question shows the missing commits and offers Apply only, Update and Cancel](images/update.png)
+
+- **Update and apply** gets the new commits first and then continues with everything you clicked. If the update changes a file of the patch, you review the patch once more.
+- **Apply only** changes your files and nothing else. Commit and push wait, because the server would refuse the push.
+- **Cancel** changes nothing.
+
+You can also update earlier with the **Update** button next to the repository. This helps when a patch does not fit because it was made for a newer version.
+
+Is a repository only yours, or do you not want the question there? Switch it off in **Settings → Repositories**, in the menu next to the main button, or with the box in the question.
+
 ### Get patches from an AI agent (optional)
 
 The [code-patcher](https://github.com/flowden-dev/skills/blob/main/docs/code-patcher.md) skill teaches Claude, Codex and other coding agents to deliver changes as a ZIP for Patch2Repo.
@@ -99,6 +113,9 @@ Click **Edit** above the file, correct the result on screen and click **Save to 
 | The main button is gray | Review the remaining files, or tick the review box |
 | No repository fits | Add the right one, or apply the earlier patch first if the parts build on each other |
 | Several repositories fit | Pick one in the list or click its green square |
+| It says the repository has an update | Click **Update and apply**, or **Apply only** if you want to stay on your version |
+| It says the repository could not be checked | You are offline or the sign-in failed. Try again, or click **Apply anyway** |
+| The button says **Not in sync** | You and the server both have new commits. Pull in your Git program, then click **Check** |
 | It asks before committing | The patch touches files you had already changed. Your changes would be part of the commit |
 | The commit stops for a message | The patch came without one. Type it in the **Commit** tab |
 | The push fails | Your commit is safe on your computer. Publish the branch or pull first, then click **Push** |

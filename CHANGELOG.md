@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 1.8.0 (2026-12-25)
+
+### Added
+
+- Before a patch is applied, Patch2Repo asks the server whether the branch has new commits. If it does, you choose: update first, apply without updating, or cancel. **Apply all** asks once for all repositories
+- An **Update** button next to the repository shows how many commits are missing and installs them. It also helps when a patch was made for a newer version than yours: update, and the patch is checked again
+- You can switch the check off for single repositories in Settings → Repositories, in the menu next to the main button, or in the question itself. It is on for all others
+- The question tells you whether the update changes files of the patch and whether the patch still fits afterwards
+- If someone pushed between your apply and your commit, **Commit** offers the update too
+
+### Changed
+
+- When you apply without the update, commit and push wait for you, because the server would refuse the push
+- A push that is refused because of newer commits on the server says so, and no longer suggests to click Push again
+- Several patches for one repository keep the order in which you started them
+- Edits in the result are kept when the repository changes in the background
+
+### Safety
+
+- An update only moves the branch forward. It never merges, rebases, stashes or overwrites a file you changed, including ignored files and files hidden from Git. If it cannot finish, your files are put back
+
 ## 1.7.0 (2026-12-24)
 
 ### Added

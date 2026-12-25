@@ -144,6 +144,31 @@ removed. Commit hooks and signing configured for the repository run as usual.
 
 Push runs `git push` for the current branch only when it has an upstream, and only while
 the branch of the commit is still checked out. It never
-forces, never sets an upstream and never fetches or merges. Push is the only
-operation that lets Git prompt for credentials, so a credential helper such as Git
+forces, never sets an upstream and never fetches or merges. Push, an update and a check
+you started yourself let Git prompt for credentials, so a credential helper such as Git
 Credential Manager can show its sign-in window. Other Git calls keep prompts off.
+
+## Updates from the server
+
+The check runs `git ls-remote` for the upstream of the current branch. Only when the server
+has a commit you don't have, it downloads the objects with an empty refmap. No ref except
+`FETCH_HEAD`, no index and no working file changes, so the check can be cancelled at any time.
+It runs for the repository a patch belongs to, never for all saved ones, and not at all when
+you switched it off.
+
+An update needs your click. It then:
+
+1. Takes the application lock and confirms that branch and HEAD are the ones that were checked.
+2. Refuses if a file of the update has staged, unstaged or untracked changes. It also looks at
+   ignored files and at files marked `assume-unchanged` or `skip-worktree`, which Git itself
+   would replace or miss.
+3. Runs `git merge --ff-only --no-overwrite-ignore` with the exact commit you were shown.
+   Autostash and submodule recursion are off, whatever your Git settings say.
+4. Records the new position of the upstream branch, as a fetch would.
+
+If Git stops halfway, for example because a program locks a file or a Git LFS download fails,
+Patch2Repo puts back the files that already hold the server's version. They had no local
+changes before. A file with any other content is left alone and named in the message.
+
+An update runs your repository's content filters and the `post-merge` hook, just like
+`git pull`. It is never cancelled, so closing the window waits for it.

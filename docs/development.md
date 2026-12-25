@@ -144,6 +144,12 @@ Apply patches for two repositories, commit one in Visual Studio and one in GitHu
 Both tabs must offer Push without a click, and Push all must push both. Push one from GitHub
 Desktop and confirm that its tab closes when Close when done is on.
 
+Let a second clone push a commit, then open a patch. The button must say Update 1. Try all
+three answers of the question, and Update with a file open in Visual Studio that the update
+changes. Lock such a file with another program and confirm that nothing stays half updated.
+Disconnect the network and confirm that Apply asks instead of failing. Sign out of Git
+Credential Manager and click Not checked: its window must appear, but not when a patch opens.
+
 Push to a real remote and watch the bar at the bottom and the main button: both must keep
 moving until the push is done. Try to close the window during the push.
 

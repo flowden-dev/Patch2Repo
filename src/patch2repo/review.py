@@ -83,12 +83,21 @@ from .patch import Patch, PatchError
 from .sources import Source, save_patch
 from .storage import path_key
 from .theme import C
+from .updates import Updated, UpdateState, forecast
+from .updates import check as check_updates
+from .updates import update as install_update
 from .widgets import DiffView, SourceEditor
 
 TAB_COMPARE, TAB_SOURCE, TAB_NOTES, TAB_COMMIT, TAB_LOG = range(5)
 COMPACT_WIDTH = 1200
 STAGES = ("review", "applied", "committed", "pushed")
-WORKING = {"apply": "Applying", "commit": "Committing", "push": "Pushing"}
+WORKING = {
+    "check": "Checking",
+    "update": "Updating",
+    "apply": "Applying",
+    "commit": "Committing",
+    "push": "Pushing",
+}
 NEXT_LABELS = ("Next change", "Next file", "Next patch", "Back to start")
 
 
@@ -195,6 +204,11 @@ class ReviewTab(QWidget):
         self._pushed: Pushed | None = None
         self._push_failed = False
         self._ahead = 0
+        self._held = ""
+        self._ticket = 0
+        self._asking = False
+        self._settled = False
+        self.needs_new_review = False
         self._looking = False
         self._history: tuple | None = None
         self._chain = False
@@ -308,6 +322,12 @@ class ReviewTab(QWidget):
         row.addSpacing(4)
         row.addWidget(self.scan_strip)
         row.addSpacing(4)
+        self.update_button = QPushButton("")
+        self.update_button.setObjectName("updates")
+        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_button.clicked.connect(self._update_clicked)
+        self.update_button.hide()
+        row.addWidget(self.update_button)
         self.detect_button = self._tool(
             "scan", f"Scan saved repositories · {keys['scan']}", self.detect, "signal", "Scan", ""
         )
@@ -696,7 +716,8 @@ class ReviewTab(QWidget):
     def steps(self) -> tuple[tuple[str, str], ...]:
         """Apply, Commit and Push with their state, once the patch is being applied."""
         done = STAGES.index(self._stage)
-        if not done and not self._doing and not self._failed:
+        doing = "" if self._doing in ("check", "update") else self._doing
+        if not done and not doing and not self._failed:
             return ()
         found = []
         for i, name in enumerate(("apply", "commit", "push"), 1):
@@ -715,7 +736,7 @@ class ReviewTab(QWidget):
         return tuple(found)
 
     def busy(self) -> bool:
-        return self._job is not None or self._pending is not None
+        return self._job is not None or self._pending is not None or self._asking
 
     def idle(self) -> bool:
         return not self.busy() and not self._render_jobs
@@ -866,6 +887,7 @@ class ReviewTab(QWidget):
         self._update_review_progress()
         self._update_raw_button()
         self._update_steps()
+        self._show_update_button(locked)
         self.changed.emit()
 
     def _update_steps(self):
@@ -1008,14 +1030,18 @@ class ReviewTab(QWidget):
             if not self.busy() and self.status.working:
                 self._status("Done.")
             self._controls()
-            if self._revalidate_wanted and not self.busy():
-                self._revalidate_wanted = False
-                self.revalidate()
+            self._catch_up()
             self.host.job_finished(self)
 
         job.finished.connect(finished)
         self._controls()
         job.start()
+
+    def _catch_up(self):
+        """Run the check that a change in the repository asked for while this tab was busy."""
+        if self._revalidate_wanted and not self.busy() and self._editing is None:
+            self._revalidate_wanted = False
+            self.revalidate()
 
     def queued_write(self) -> bool:
         return self._pending is not None and self._pending[6]
@@ -1029,6 +1055,7 @@ class ReviewTab(QWidget):
     def abandon(self) -> list[tuple[Job, str, str]]:
         """Give up reads and previews for good, before the tab or the window closes."""
         self._pending = None
+        self._asking = False
         self._revalidate_wanted = False
         self._render_generation += 1
         jobs = [(job, "local", "") for job in self._render_jobs]
@@ -1165,6 +1192,7 @@ class ReviewTab(QWidget):
         if self.busy() or not self.patch or not self.engine or self._draft_dirty or self._applied:
             return
         self.review = None
+        self._settled = False
         self.ack.setChecked(False)
         self._flag_repos(False)
         patch, engine, repos = self.patch, self.engine, self.host.saved_repos()
@@ -1230,6 +1258,7 @@ class ReviewTab(QWidget):
                         "warn",
                     )
                 self.tabs.setCurrentIndex(TAB_LOG)
+                self._look_for_updates()
 
         def failed(error):
             self._needs_target = True
@@ -1301,6 +1330,7 @@ class ReviewTab(QWidget):
             self._status("Select the intended repository first.", "warn")
             return
         self.review = None
+        self._settled = False
         self._render_generation += 1
         self._reset_review_progress()
         self._render_cache.clear()
@@ -1328,6 +1358,7 @@ class ReviewTab(QWidget):
             self.diff.clear("Preview unavailable. See the Patch and Log tabs.")
             self._status(str(error).splitlines()[0], "error")
             self.tabs.setCurrentIndex(TAB_LOG)
+            self._look_for_updates()
 
         self._run(
             "Checking and building the before/after preview…",
@@ -1353,6 +1384,7 @@ class ReviewTab(QWidget):
         def done(result):
             review, plan, commit, ahead = result
             if commit and not (plan.upstream and ahead):
+                self._settled = True
                 self.diff.clear("This patch is already applied and committed.")
                 self._status(
                     f"Already applied, committed and pushed in {name}. Nothing left to do."
@@ -1387,6 +1419,7 @@ class ReviewTab(QWidget):
             self._controls()
 
         def failed(error):
+            self._settled = True
             self.diff.clear("This patch is already applied.")
             self._status(
                 f"This patch looks already applied in {name}. {str(error).splitlines()[0]}", "warn"
@@ -1417,6 +1450,7 @@ class ReviewTab(QWidget):
                 index, review.diagnostics or "Check passed", Qt.ItemDataRole.ToolTipRole
             )
         self.repos.update()
+        self._look_for_updates()
         self.scan_strip.set_selected(str(review.repo.root))
         self.commit_panel.set_target(self._target_name(), review.repo.branch_label)
         if keep_progress:
@@ -1450,13 +1484,234 @@ class ReviewTab(QWidget):
         else:
             self.files.setCurrentItem(item)
 
-    def revalidate(self, failure: str = ""):
+    def _look_for_updates(self):
+        if self.target() and self.shows_updates():
+            self.host.look_for_updates(self.target())
+
+    def shows_updates(self) -> bool:
+        return not self._settled and self._stage in ("review", "applied")
+
+    def updates_changed(self, state: UpdateState):
+        """A result from the server arrived for the selected repository."""
+        self._controls()
+        if self.busy() or self._applied or self._settled or not state.behind:
+            return
+        news = f"{state.branch} is {state.missing} behind {state.upstream}"
+        if self.review:
+            if self.status_label.text().startswith("Fits "):
+                offer = "Click Update, or decide" if state.status == "behind" else "Decide"
+                self._status(f"Fits {state.name}, but {news}. {offer} when you apply.")
+        elif state.status == "behind":
+            self._status(
+                f"This patch does not fit {state.name} yet, but {news}. "
+                "Click Update, then it is checked again.",
+                "warn",
+            )
+        else:
+            self._status(
+                f"This patch does not fit {state.name} yet, and {news}. "
+                "Pull in your Git program, then click Check.",
+                "warn",
+            )
+
+    def _show_update_button(self, locked: bool):
+        root = self.target()
+        state = self.host.update_state(root)
+        running = self.host.update_running(root)
+        shown = bool(
+            root
+            and self.host.checks_updates(root)
+            and self.shows_updates()
+            and (state.status != "untracked" if state else running)
+        )
+        self.update_button.setVisible(shown)
+        if not shown:
+            return
+        enabled = not locked and not self._draft_dirty
+        if running and (state is None or not state.behind):
+            status, icon, text, tip = "busy", "refresh", "Checking…", "Asking the server"
+            enabled = False
+        elif state.status == "behind":
+            status, icon, text = "behind", "save", f"Update  {state.behind}"
+            tip = f"{state.missing} on {state.upstream} that you don't have. Click to update:\n"
+            tip += "\n".join(f"  {c.subject} ({c.author})" for c in state.commits[:8])
+        elif state.status == "diverged":
+            status, icon, text = "diverged", "branch", "Not in sync"
+            tip = f"{state.branch} and {state.upstream} both have new commits. Click for details."
+        elif state.status == "failed":
+            status, icon, text = "failed", "alert", "Not checked"
+            tip = f"{state.problem} Click to try again."
+        else:
+            status, icon, text = "current", "check", "Up to date"
+            tip = f"{state.branch} has everything from {state.upstream}. Click to check again."
+        self.update_button.setEnabled(enabled)
+        self.update_button.setToolTip(tip)
+        self.update_button.setText(f" {text}")
+        if self.update_button.property("state") != status:
+            self.update_button.setProperty("state", status)
+            tone = {"behind": "warn", "diverged": "warn", "current": "ok"}.get(status, "dim")
+            self.update_button.setIcon(icons.icon(icon, tone))
+            self.update_button.style().unpolish(self.update_button)
+            self.update_button.style().polish(self.update_button)
+
+    def _update_clicked(self):
+        state = self.host.update_state(self.target())
+        if state is None or self.busy():
+            return
+        if state.status == "behind":
+            self.update_repository(state)
+        elif state.status == "diverged":
+            self.host.explain_update(state)
+        else:
+            self.host.look_for_updates(self.target(), force=True, prompts=True)
+
+    def update_repository(self, state: UpdateState):
+        """The Update button: bring the branch forward, then check the patch again."""
+        if self.busy() or self._editing is not None or self._draft_dirty or not self.engine:
+            return
+
+        def then():
+            self._doing = ""
+            self.apply_button.setMinimumWidth(0)
+            if self._applied:
+                self._status(f"Updated {state.branch} to {state.upstream}.", "ok")
+                self.look_outside(force=True)
+            elif self.review:
+                self.revalidate(cause="the update")
+            else:
+                self.check()
+            return True
+
+        self._install_update(state, then)
+
+    def _install_update(self, state: UpdateState, then):
+        engine = self.engine
+        self._begin("update")
+
+        def done(result: Updated):
+            commits = "1 commit" if result.commits == 1 else f"{result.commits} commits"
+            files = "1 file" if result.files == 1 else f"{result.files} files"
+            note = f"\nUpdated {result.branch} to {result.upstream}: {commits}, {files}."
+            if result.submodules:
+                note += "\nSubmodules have new versions and were not updated: " + ", ".join(
+                    result.submodules
+                )
+            self.diagnostics.appendPlainText(note)
+            self.host.repository_updated(self, state)
+            then()
+
+        def failed(error):
+            self._status(str(error).splitlines()[0], "error")
+            self._chain_end(False)
+            self.host.look_for_updates(state.root, force=True)
+
+        return self._run(
+            f"Updating {state.name} to {state.upstream}…",
+            lambda: install_update(engine, state),
+            done,
+            failed,
+            kind="write",
+            root=state.root,
+        )
+
+    def _with_update_check(self, kind: str, proceed):
+        """Make sure the repository is up to date, or that the user knows it is not.
+
+        `proceed` gets the reason to hold back a commit or push, or nothing."""
+        host, root = self.host, self.review.repo.root
+        if not self._doing:
+            self._ticket = host.next_ticket()
+        decision = host.update_decision(root)
+        if not host.checks_updates(root) and not decision:
+            return proceed("")
+        state = host.recent_update_state(root)
+        if state is not None:
+            return self._decide_update(kind, state, "", decision, proceed)
+        engine, patch = self.engine, self.patch
+
+        def work():
+            found = check_updates(engine, root, prompts=True)
+            outlook = ""
+            if found.status == "behind" and found.paths & set(patch.paths):
+                try:
+                    outlook = forecast(engine, found, patch)
+                except (PatchError, OSError) as exc:
+                    logging.getLogger("patch2repo").warning("Update forecast: %s", exc)
+            return found, outlook
+
+        def done(result):
+            host.store_update_state(result[0])
+            self._decide_update(kind, *result, "", proceed)
+
+        def failed(error):
+            self._status(str(error).splitlines()[0], "error")
+            self._chain_end(False)
+
+        self._begin("check")
+        return self._run(
+            f"Checking {root.name} for updates…", work, done, failed, kind="check", root=root
+        )
+
+    def _decide_update(self, kind: str, state: UpdateState, outlook: str, choice: str, proceed):
+        host = self.host
+        asked = ("behind",) if kind == "commit" else ("behind", "diverged", "failed")
+        held = f"{state.branch} is {state.missing} behind {state.upstream}" if state.behind else ""
+        if state.status not in asked:
+            return proceed(held)
+        if not choice and host.update_waived(kind, state):
+            choice = "skip"
+        if state.detail:
+            self.diagnostics.appendPlainText(f"\nUpdate check: {state.detail}")
+        if not choice:
+            self._ask_about_update(
+                kind,
+                [(state, outlook, sorted(state.paths & set(self.patch.paths)))],
+                lambda answer: self._decide_update(kind, state, outlook, answer, proceed),
+            )
+            return True
+        if choice == "cancel":
+            self._status("Nothing was applied." if kind == "apply" else "Nothing was committed.")
+            self._chain_end(False)
+            return False
+        if choice == "retry":
+            return self._with_update_check(kind, proceed)
+        if choice == "update" and state.status == "behind":
+            return self._install_update(state, lambda: proceed(""))
+        host.waive_update(kind, state)
+        return proceed(held)
+
+    def _ask_about_update(self, kind: str, items: list, answered):
+        """One question at a time: another patch may already be asking."""
+        self._asking = True
+        if self.host.asking:
+            QTimer.singleShot(
+                100, lambda: self._asking and self._ask_about_update(kind, items, answered)
+            )
+            return
+        try:
+            choice, stop = self.host.ask_update(kind, items)
+        finally:
+            self._asking = False
+        if stop and choice != "cancel":
+            self.host.set_checks_updates(items[0][0].root, False)
+        answered(choice)
+        self._catch_up()
+        self.host.job_finished(self)
+
+    def waits_before(self, other) -> bool:
+        """Whether this patch was started before the other one and is not through yet."""
+        return bool(self._doing) and 0 < self._ticket < other._ticket
+
+    def checks_before_writing(self) -> bool:
+        return self._doing == "check"
+
+    def revalidate(self, failure: str = "", cause: str = "the other change"):
         """Check again after the repository changed. Review marks stay when every file is as
         it was reviewed or as another patch from this window left it. `failure` is why an
         apply stopped before it changed anything."""
         if self._applied or self._draft_dirty or not self.patch or not self.engine:
             return
-        if self.busy():
+        if self.busy() or self._editing is not None:
             self._revalidate_wanted = True
             return
         if not self.review:
@@ -1488,7 +1743,7 @@ class ReviewTab(QWidget):
                     )
                     return
                 self._status(
-                    f"Still fits {root.name} after the other change. Your review marks are kept.",
+                    f"Still fits {root.name} after {cause}. Your review marks are kept.",
                     "ok",
                 )
                 return
@@ -1532,6 +1787,7 @@ class ReviewTab(QWidget):
     def _loaded(self, patch, scan: bool = True):
         self.patch = patch
         self.review = None
+        self._settled = False
         self._render_generation += 1
         self._current = -1
         self._applied = False
@@ -2296,6 +2552,7 @@ class ReviewTab(QWidget):
         self.compare_stack.setCurrentIndex(0)
         self._status("Edit discarded. The patch is unchanged.")
         self._controls()
+        self._catch_up()
 
     def save_edit(self):
         if self._editing is None or self.busy():
@@ -2313,6 +2570,7 @@ class ReviewTab(QWidget):
             self.compare_stack.setCurrentIndex(0)
             self._status("Nothing changed, so the patch stays as it was.")
             self._controls()
+            self._catch_up()
             return
         engine, source, path = self.engine, self.source, change.path
         root = review.repo.root
@@ -2400,6 +2658,13 @@ class ReviewTab(QWidget):
             self._invalidate_review("The selected repository differs from this review.")
             self._status("Repository changed. Run Check again before applying.", "warn")
             return False
+        self.needs_new_review = False
+        return self._with_update_check("apply", lambda held: self._apply_reviewed(chain, held))
+
+    def _apply_reviewed(self, chain: bool | None, held: str):
+        if self.busy() or not self.review or not self.ack.isChecked():
+            self._chain_end(False)
+            return False
         review, engine, host = self.review, self.engine, self.host
         self.review = None
         self.ack.setChecked(False)
@@ -2407,7 +2672,8 @@ class ReviewTab(QWidget):
             chain = self.host.option("commit_after_apply") and not self.host.commits_elsewhere(
                 review.repo.root
             )
-        self._chain = chain
+        self._held = held if chain else ""
+        self._chain = chain and not held
         self._wrote = str(review.repo.root)
         self._begin("apply")
 
@@ -2462,6 +2728,8 @@ class ReviewTab(QWidget):
                 message += " Commit and push it in your Git program."
                 if self.host.option("close_after_apply"):
                     message += " This tab closes afterwards."
+            elif self._held:
+                message += f" Not committed, because {self._held}."
             else:
                 message += (
                     f" Not committed yet: click {step} or use your Git client, then push here."
@@ -2473,6 +2741,7 @@ class ReviewTab(QWidget):
             self._fail()
             text = str(error).splitlines()[0]
             untouched = isinstance(error, Outdated) or not isinstance(error, ApplyError)
+            self.needs_new_review = isinstance(error, Outdated)
             if untouched:
                 self._wrote = ""
             self._status(text, "error")
@@ -2502,11 +2771,11 @@ class ReviewTab(QWidget):
             f" (+{more} more in Notes)" if more else ""
         )
 
-    def commit(self, chained: bool = False):
+    def commit(self, chained: bool = False, held: str | None = None):
         if not chained:
             self._chain = False
         if not self.can_commit():
-            if chained:
+            if chained or held is not None:
                 self._chain_end(False)
             return False
         try:
@@ -2517,6 +2786,9 @@ class ReviewTab(QWidget):
             self._status(f"{exc} The patch is applied. Committing is the next step.", "warn")
             self._chain_end(False)
             return False
+        if not chained and held is None:
+            return self._with_update_check("commit", lambda held: self.commit(held=held))
+        self._held = held or ""
         review, engine, root = self.review, self.engine, self.review.repo.root
         self._begin("commit")
 
@@ -2576,9 +2848,14 @@ class ReviewTab(QWidget):
             note = "" if result.clean else " A commit hook changed some files afterwards, see Log."
             self.commit_panel.show_result(f"Committed {result.short} on {result.branch}.")
             self.commit_panel.show_problem("")
-            chained_push = self.host.option("push_after_commit")
+            chained_push = self.host.option("push_after_commit") and not self._held
             message = f"Committed {result.short} on {result.branch}: {result.subject}{note}"
-            if not chained_push and self._has_unpushed():
+            if self._held:
+                message = (
+                    f"{message.rstrip('.')}. Not pushed, because {self._held}. "
+                    "Pull in your Git program first."
+                )
+            elif not chained_push and self._has_unpushed():
                 message = f"{message.rstrip('.')}. {self._push_hint()}"
             self._status(self._with_todo(message), "ok" if result.clean else "warn")
             if chained_push:
@@ -2721,7 +2998,9 @@ class ReviewTab(QWidget):
             self._fail()
             self._push_failed = True
             self.commit_panel.show_problem(str(error), "error")
-            self._status(str(error).splitlines()[0] + " Click Push to try again.", "error")
+            first = str(error).splitlines()[0]
+            again = "" if "Pull in your Git program" in first else " Click Push to try again."
+            self._status(first + again, "error")
             self._chain_end(False)
 
         return self._run(

@@ -1092,10 +1092,12 @@ class Engine:
         result = self.git.run(repo.root, "push", "--porcelain", timeout=180, prompts=True)
         if result.code:
             detail = result.detail
-            hint = ""
             if "[rejected]" in detail or "non-fast-forward" in detail or "fetch first" in detail:
-                hint = "The remote has commits you do not have yet. Pull them in your Git client, then push again.\n"
-            raise CommitError("The push failed. Your commit is safe locally.\n" + hint + detail)
+                raise CommitError(
+                    "The push was refused, because the server has commits you do not have yet. "
+                    "Your commit is safe locally. Pull in your Git program first.\n" + detail
+                )
+            raise CommitError("The push failed. Your commit is safe locally.\n" + detail)
         return Pushed(branch, upstream.stdout.decode("utf-8", "replace").strip(), result.detail)
 
     def _backup(self, review: Review) -> Path:

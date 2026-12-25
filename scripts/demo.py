@@ -22,10 +22,11 @@ from PySide6.QtWidgets import QApplication
 
 from patch2repo.app import configure
 from patch2repo.components import ROLE_LABEL, mono
-from patch2repo.dialogs import SettingsDialog, ShortcutsDialog
+from patch2repo.dialogs import SettingsDialog, ShortcutsDialog, UpdateDialog
 from patch2repo.engine import Engine
 from patch2repo.storage import Store
 from patch2repo.theme import C
+from patch2repo.updates import Incoming, UpdateState
 from patch2repo.window import TAB_COMMIT, TAB_NOTES, MainWindow
 
 FILES = {
@@ -475,6 +476,21 @@ def main():
             settings.show()
             save("settings.png", settings)
             settings.close()
+            incoming = UpdateState(
+                Path("shop-api"),
+                "behind",
+                "main",
+                "origin/main",
+                behind=2,
+                commits=(
+                    Incoming("8f41c2e", "Mira", "Round prices to whole cents"),
+                    Incoming("1d90ab7", "Jonas", "Log failed payments"),
+                ),
+            )
+            question = UpdateDialog(window, "apply", [(incoming, "", [])])
+            question.show()
+            save("update.png", question)
+            question.close()
 
         def tick():
             tabs = window.tabs()

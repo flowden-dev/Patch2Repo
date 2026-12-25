@@ -58,6 +58,7 @@ flowchart LR
 | `patch.py` | Immutable patch, strict paths, supported format inventory |
 | `binary.py` | Bounded validation of Git binary payloads |
 | `git.py` | Git discovery, shell-free processes, environment, timeouts |
+| `updates.py` | Compares a branch with its server and fast-forwards it |
 | `cancel.py` | Cancellation of reads and their Git processes |
 | `engine.py` | Checks, sandbox preview, repository detection, guarded apply, commit and push |
 | `notes.py` | Delivery report and format-patch commit message parsing |
@@ -109,6 +110,26 @@ repository scan again, which is how a numbered part becomes ready after the part
 before it is applied. Batch apply and batch commit call the same tab methods one
 after another and wait for each tab's whole apply, commit and push chain.
 
+## Updates from the server
+
+`updates.py` holds the Git side and knows nothing about Qt. `check` returns an `UpdateState`,
+`forecast` tests the patch against the server's version in a temporary index, and `update`
+fast-forwards or changes nothing.
+
+`MainWindow` keeps one state per repository and shares it between tabs. Quiet background
+checks fill the button in each tab. `ReviewTab._with_update_check` stands before Apply and
+before a commit the user starts: it reuses a result from the last 30 seconds if
+`history_mark` is unchanged, otherwise it asks the server, and then continues, updates or
+asks. `ask_update` shows one question at a time. A batch checks all its repositories first and
+passes one answer on to its tabs.
+
+Checks run in parallel, so each started patch draws a ticket. `may_start` holds back a later
+one for the same repository until the earlier one is through, which keeps patches that build
+on each other in order.
+
+Without the update, `_held` carries the reason and stops the chain after the apply, or before
+the push when only the commit was asked for.
+
 ## Closing during work
 
 Every `Job` carries a `cancel.Token`. Its thread publishes the token in a context variable,
@@ -117,7 +138,8 @@ Cancelling kills the processes and raises `Cancelled`, which derives from `BaseE
 error handlers do not swallow it. `ReviewTab.must_finish` tells whether work is vital. If not,
 the window detaches the job (`_retire`), closes the tab at once and keeps writes to that
 repository waiting until the job has ended. A queued apply keeps the window open, because it
-would be lost otherwise.
+would be lost otherwise. An apply that still waits for the server keeps the window open for
+the first try only.
 
 `_missing_file` answers a scan without starting Git when a changed file exists in the
 repository under neither of its names.
@@ -193,8 +215,9 @@ back, so lines the user does not touch keep their exact bytes.
 
 ## Safety contract
 
-No reset, stash, fetch, amend, force push, partial apply, automatic reversal,
-whitespace repair, permissive ownership override or three-way fallback. Apply never
+No reset, stash, merge commit, rebase, amend, force push, partial apply, automatic
+reversal, whitespace repair, permissive ownership override or three-way fallback. The
+branch only moves by a commit or a fast-forward the user asked for. Apply never
 stages or commits. Commit and push happen only on a user action; a commit names the
 patch's paths explicitly, so other staged work is never included. Git is
 responsible for hunk semantics. The Python parser is an additional inventory

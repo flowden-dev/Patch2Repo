@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from itertools import count
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QEvent, QSignalBlocker, QSize, Qt, QTimer, QUrl
@@ -43,6 +47,8 @@ from .review import same_root as _same_root
 from .sources import Expanded, expand, is_patch_name, natural_key
 from .storage import Store, path_key
 from .theme import RESOURCES, C, code_family
+from .updates import UpdateState
+from .updates import check as check_updates
 
 __all__ = [
     "KEYS",
@@ -91,6 +97,8 @@ KEYS = {
 READY = "Ready. Open patches, drop them here, or right-click one in Explorer."
 STILL_WORKING = "Still writing your changes. You can close this as soon as it is done."
 WATCH_INTERVAL = 1500
+UPDATE_MEMORY = 30.0
+UPDATE_RECHECK = 120.0
 OPTIONS = (
     ("confirm_when_reviewed", "Confirm when all files are reviewed", False),
     ("commit_after_apply", "Commit after apply", False),
@@ -123,7 +131,14 @@ class MainWindow(QMainWindow):
         self.raw_markdown = False
         self._closing_done = False
         self._options = {key: store.get(key, default) is True for key, _, default in OPTIONS}
-        self._elsewhere = self._read_elsewhere()
+        self._elsewhere = self._read_paths("commit_elsewhere")
+        self._unchecked = self._read_paths("skip_update_check")
+        self._update_states: dict[str, tuple[UpdateState, float]] = {}
+        self._update_jobs: dict[str, Job] = {}
+        self._tickets = count(1)
+        self.asking = False
+        self._close_warned = False
+        self._waived: dict[tuple[str, str], str] = {}
         self.setWindowTitle(APP_NAME)
         icon = QIcon(str(RESOURCES / "app.ico"))
         icon.addFile(str(RESOURCES / "app.svg"))
@@ -156,11 +171,15 @@ class MainWindow(QMainWindow):
             self.options_menu.addAction(action)
             self._option_actions[key] = action
         self.options_menu.addSeparator()
+        self._updates_action = QAction("Check for updates before applying", self)
+        self._updates_action.setCheckable(True)
+        self._updates_action.triggered.connect(self._toggle_updates)
+        self.options_menu.addAction(self._updates_action)
         self._elsewhere_action = QAction("Only apply here", self)
         self._elsewhere_action.setCheckable(True)
         self._elsewhere_action.triggered.connect(self._toggle_elsewhere)
         self.options_menu.addAction(self._elsewhere_action)
-        self.options_menu.aboutToShow.connect(self._update_elsewhere_action)
+        self.options_menu.aboutToShow.connect(self._update_repo_actions)
         self.options_menu.addSeparator()
         more = self.options_menu.addAction(icons.icon("sliders"), "More in Settings…")
         more.triggered.connect(lambda: self.settings("Commit"))
@@ -474,7 +493,7 @@ class MainWindow(QMainWindow):
         ready = sum(t.ready_to_apply() for t in tabs)
         commits = sum(t.offers_commit() for t in tabs)
         pushes = [t.title() for t in tabs if t.can_push()]
-        running = self._batch is not None
+        running = self._batch is not None or self._job is not None
         self.apply_all_button.setVisible(several and any(t.stage == "review" for t in tabs))
         self.commit_all_button.setVisible(several and bool(commits))
         self.push_all_button.setVisible(several and bool(pushes))
@@ -541,8 +560,8 @@ class MainWindow(QMainWindow):
     def option(self, key: str) -> bool:
         return self._options.get(key, False)
 
-    def _read_elsewhere(self) -> dict[str, str]:
-        saved = self.store.get("commit_elsewhere", [])
+    def _read_paths(self, setting: str) -> dict[str, str]:
+        saved = self.store.get(setting, [])
         paths = saved if isinstance(saved, list) else []
         return {path_key(path): path for path in paths if isinstance(path, str)}
 
@@ -553,26 +572,178 @@ class MainWindow(QMainWindow):
         """The user commits and pushes this repository in another program."""
         return bool(root) and path_key(root) in self._elsewhere
 
+    def _choose_path(self, setting: str, current: dict, root, chosen: bool) -> dict | None:
+        paths = {key: path for key, path in current.items() if key != path_key(root)}
+        if chosen:
+            paths[path_key(root)] = str(root)
+        saved = self.save(lambda: self.store.set(setting, list(paths.values())))
+        return paths if saved else None
+
     def set_commits_elsewhere(self, root, elsewhere: bool):
-        chosen = {key: path for key, path in self._elsewhere.items() if key != path_key(root)}
-        if elsewhere:
-            chosen[path_key(root)] = str(root)
-        if not self.save(lambda: self.store.set("commit_elsewhere", list(chosen.values()))):
+        paths = self._choose_path("commit_elsewhere", self._elsewhere, root, elsewhere)
+        if paths is None:
             return
-        self._elsewhere = chosen
+        self._elsewhere = paths
         for tab in self.tabs():
             tab._controls()
         self._update_batch_buttons()
+
+    # updates from the server
+
+    def unchecked_repos(self) -> list[str]:
+        return list(self._unchecked.values())
+
+    def checks_updates(self, root) -> bool:
+        return bool(root) and path_key(root) not in self._unchecked
+
+    def set_checks_updates(self, root, wanted: bool):
+        paths = self._choose_path("skip_update_check", self._unchecked, root, not wanted)
+        if paths is None:
+            return
+        self._unchecked = paths
+        if wanted:
+            self.look_for_updates(root, force=True)
+        else:
+            self._stop_update_check(root)
+        for tab in self.tabs():
+            tab._controls()
+
+    def _toggle_updates(self, checked: bool):
+        tab = self.current_tab()
+        if tab is not None and tab.target():
+            self.set_checks_updates(tab.target(), checked)
+
+    def update_state(self, root) -> UpdateState | None:
+        found = self._update_states.get(path_key(root)) if root else None
+        return found[0] if found else None
+
+    def update_running(self, root) -> bool:
+        return bool(root) and path_key(root) in self._update_jobs
+
+    def _stop_update_check(self, root):
+        job = self._update_jobs.pop(path_key(root), None)
+        if job is not None:
+            job.token.cancel()
+            self._retire([(job, "local", "")])
+
+    def recent_update_state(self, root) -> UpdateState | None:
+        """A result that still holds, so the server is not asked twice within moments."""
+        found = self._update_states.get(path_key(root))
+        if found is None:
+            return None
+        state, when = found
+        if self._batch is not None and self._batch.get("checked"):
+            return state
+        young = time.monotonic() - when < UPDATE_MEMORY
+        return state if young and state.status == "current" and state.unchanged() else None
+
+    def store_update_state(self, state: UpdateState):
+        key = path_key(state.root)
+        self._update_states[key] = (state, time.monotonic())
+        if state.status != "failed" and self._waived.get(("apply", key)) == "failed":
+            del self._waived["apply", key]
+        for tab in self.tabs():
+            if path_key(tab.target() or "") == key:
+                tab.updates_changed(state)
+
+    def look_for_updates(self, root, force=False, prompts=False, returning=False):
+        """Ask the server in the background. Quiet: a problem only shows on the button."""
+        key = path_key(root)
+        if self.engine is None or not self.checks_updates(root) or key in self._update_jobs:
+            return
+        found = self._update_states.get(key)
+        started = time.monotonic()
+        if not force and found and started - found[1] < UPDATE_MEMORY and found[0].unchanged():
+            QTimer.singleShot(0, lambda: self._show_update_state(key))
+            return
+        engine = self.engine
+        job = Job(lambda: check_updates(engine, Path(root), prompts), self)
+        self._update_jobs[key] = job
+
+        def finished():
+            if job.abandoned:
+                return
+            self._update_jobs.pop(key, None)
+            job.deleteLater()
+            before = self._update_states.get(key)
+            if job.error is not None:
+                logging.getLogger("patch2repo").warning("Update check: %s", job.error)
+            elif before is None or before[1] <= started:
+                self.store_update_state(job.value)
+                if returning and before and before[0].head != job.value.head:
+                    self._repository_written(None, str(root))
+            for tab in self.tabs():
+                tab._controls()
+
+        job.finished.connect(finished)
+        for tab in self.tabs():
+            tab._controls()
+        job.start()
+
+    def _show_update_state(self, key: str):
+        found = self._update_states.get(key)
+        for tab in self.tabs() if found else ():
+            if path_key(tab.target() or "") == key:
+                tab.updates_changed(found[0])
+
+    def _recheck_updates(self):
+        """Look again after the window comes back, when something happened or time passed."""
+        now = time.monotonic()
+        for root in {tab.target() for tab in self.tabs() if tab.shows_updates()}:
+            found = self._update_states.get(path_key(root))
+            if found and (now - found[1] > UPDATE_RECHECK or not found[0].unchanged()):
+                self.look_for_updates(root, force=True, returning=True)
+
+    def waive_update(self, kind: str, state: UpdateState):
+        """Go on without this update. Asked again only when the server has something newer."""
+        self._waived[kind, path_key(state.root)] = state.tip or "failed"
+
+    def update_waived(self, kind: str, state: UpdateState) -> bool:
+        return self._waived.get((kind, path_key(state.root))) == (state.tip or "failed")
+
+    def update_decision(self, root) -> str:
+        batch = self._batch
+        return batch["decisions"].get(path_key(root), "") if batch else ""
+
+    def repository_updated(self, tab, state: UpdateState):
+        self.store_update_state(state.installed())
+        self._repository_written(tab, str(state.root))
+
+    def ask_update(self, kind: str, items: list) -> tuple[str, bool]:
+        """The user's choice (update, skip, retry or cancel), and whether to stop checking."""
+        from .dialogs import UpdateDialog
+
+        dialog = UpdateDialog(self, kind, items)
+        self.asking = True
+        try:
+            dialog.exec()
+        finally:
+            self.asking = False
+        answer = dialog.choice, dialog.stops_checking()
+        dialog.deleteLater()
+        return answer
+
+    def next_ticket(self) -> int:
+        """Patches for one repository are applied in the order they were started."""
+        return next(self._tickets)
+
+    def explain_update(self, state: UpdateState):
+        from .dialogs import describe_update
+
+        QMessageBox.information(self, f"{state.name} and its server", describe_update(state))
 
     def _toggle_elsewhere(self, checked: bool):
         tab = self.current_tab()
         if tab is not None and tab.target():
             self.set_commits_elsewhere(tab.target(), checked)
 
-    def _update_elsewhere_action(self):
+    def _update_repo_actions(self):
         tab = self.current_tab()
         root = tab.target() if tab is not None else ""
         name = Path(root).name.replace("&", "&&") if root else "this repository"
+        self._updates_action.setText(f"Check {name} for updates before applying")
+        self._updates_action.setEnabled(bool(root))
+        self._updates_action.setChecked(self.checks_updates(root))
         self._elsewhere_action.setText(f"Only apply in {name}, commit and push elsewhere")
         self._elsewhere_action.setEnabled(bool(root))
         self._elsewhere_action.setChecked(self.commits_elsewhere(root))
@@ -658,6 +829,7 @@ class MainWindow(QMainWindow):
             and self._loader is None
             and self._batch is None
             and not self._loads
+            and not self._update_jobs
             and all(tab.idle() for tab in self.tabs())
         )
 
@@ -678,16 +850,26 @@ class MainWindow(QMainWindow):
                 continue
             if kind == "write" and other.looks_at(root):
                 return False
+            if (
+                (kind in ("check", "write") or getattr(tab, "_doing", ""))
+                and other.waits_before(tab)
+                and _same_root(other.target(), root)
+            ):
+                return False
             scope = other.job_scope()
             if scope is None or scope[0] == "local":
                 continue
             other_kind, other_root = scope
             if kind == "write":
-                if other_kind in ("write", "scan") or _same_root(other_root, root):
+                if other_kind in ("write", "scan") or (
+                    other_kind != "check" and _same_root(other_root, root)
+                ):
                     return False
             elif kind == "scan":
                 if other_kind == "write":
                     return False
+            elif other_kind == "check":
+                continue
             elif other_kind == "write" and (not root or _same_root(other_root, root)):
                 return False
         return True
@@ -791,15 +973,81 @@ class MainWindow(QMainWindow):
             )
 
     def apply_all(self):
-        self._start_batch("apply", [t for t in self.tabs() if t.ready_to_apply()])
+        self._check_batch("apply", [t for t in self.tabs() if t.ready_to_apply()])
 
     def commit_all(self):
-        self._start_batch("commit", [t for t in self.tabs() if t.offers_commit()])
+        self._check_batch("commit", [t for t in self.tabs() if t.offers_commit()])
 
     def push_all(self):
         self._start_batch("push", [t for t in self.tabs() if t.can_push()])
 
-    def _start_batch(self, kind: str, tabs: list):
+    def _check_batch(self, kind: str, tabs: list):
+        """Ask the server about every repository first, so there is one question at most."""
+        if self._batch is not None or self._job is not None:
+            return
+        roots = {}
+        for tab in tabs:
+            root = tab.review.repo.root
+            if self.checks_updates(root):
+                roots[path_key(root)] = root
+        due = [root for root in roots.values() if self.recent_update_state(root) is None]
+        if not due:
+            self._start_batch(kind, tabs, checked=bool(roots))
+            return
+        engine = self.engine
+
+        def work():
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                jobs = [
+                    pool.submit(copy_context().run, check_updates, engine, root, True)
+                    for root in due
+                ]
+                return [job.result() for job in jobs]
+
+        def done(states):
+            for state in states:
+                self.store_update_state(state)
+            tab = self.current_tab()
+            if tab is not None and tab.status.working:
+                tab._status("Checked for updates.")
+            self._decide_batch(kind, tabs, [self.update_state(root) for root in roots.values()])
+
+        noun = "repository" if len(due) == 1 else "repositories"
+        self._status(f"Checking {len(due)} {noun} for updates…", "busy")
+        self._run("Checking for updates…", work, done, vital=False)
+
+    def _decide_batch(self, kind: str, tabs: list, states: list):
+        if self.asking:
+            QTimer.singleShot(100, lambda: self._decide_batch(kind, tabs, states))
+            return
+        asked = ("behind",) if kind == "commit" else ("behind", "diverged", "failed")
+        open_questions = [
+            s for s in states if s.status in asked and not self.update_waived(kind, s)
+        ]
+        choice, stop = "", False
+        if open_questions:
+            items = []
+            for state in open_questions:
+                touched = set()
+                for tab in tabs:
+                    if _same_root(tab.review.repo.root, state.root):
+                        touched |= state.paths & set(tab.patch.paths)
+                items.append((state, "", sorted(touched)))
+            choice, stop = self.ask_update(kind, items)
+        if choice == "cancel":
+            self._status("Nothing was applied." if kind == "apply" else "Nothing was committed.")
+            return
+        if choice == "retry":
+            for state in open_questions:
+                self._update_states.pop(path_key(state.root), None)
+            QTimer.singleShot(0, lambda: self._check_batch(kind, tabs))
+            return
+        decisions = {path_key(state.root): choice for state in open_questions}
+        self._start_batch(kind, [t for t in tabs if t in self.tabs()], decisions, checked=True)
+        if stop:
+            self.set_checks_updates(open_questions[0].root, False)
+
+    def _start_batch(self, kind: str, tabs: list, decisions=None, checked: bool = False):
         if self._batch is not None or self._job is not None:
             return
         if not tabs:
@@ -814,6 +1062,8 @@ class MainWindow(QMainWindow):
             return
         self._batch = {
             "kind": kind,
+            "decisions": decisions or {},
+            "checked": checked,
             "queue": deque(tabs),
             "active": None,
             "done": [],
@@ -899,11 +1149,15 @@ class MainWindow(QMainWindow):
         self._close_finished(batch["done"])
 
     def _chain_finished(self, tab, success: bool):
+        self._close_warned = False
         batch = self._batch
         if batch is not None and batch["active"] is tab:
             batch["active"] = None
             if success or batch["kind"] == "push":
                 batch["done" if success else "failed"].append(tab)
+                QTimer.singleShot(0, self._batch_next)
+            elif batch["kind"] == "apply" and tab.needs_new_review:
+                batch["skipped"].append(tab.title())
                 QTimer.singleShot(0, self._batch_next)
             else:
                 reason = tab.status.label.text().split("\n")[0]
@@ -1214,7 +1468,10 @@ class MainWindow(QMainWindow):
             git, self.git_version, warnings = result
             self.engine = Engine(git, self.store.folder)
             self._git_searched = True
-            self._elsewhere = self._read_elsewhere()
+            self._elsewhere = self._read_paths("commit_elsewhere")
+            self._unchecked = self._read_paths("skip_update_check")
+            for root in self.unchecked_repos():
+                self._stop_update_check(root)
             for key, _, default in OPTIONS:
                 self._options[key] = values.get(key, default) is True
                 action = self._option_actions[key]
@@ -1238,12 +1495,14 @@ class MainWindow(QMainWindow):
             for path in paths:
                 self.store.forget(path)
             self.store.set("commit_elsewhere", list(kept.values()))
+            self.store.set("skip_update_check", list(unchecked.values()))
 
         gone = {path_key(path) for path in paths}
         kept = {key: path for key, path in self._elsewhere.items() if key not in gone}
+        unchecked = {key: path for key, path in self._unchecked.items() if key not in gone}
         if not self.save(forget):
             return False
-        self._elsewhere = kept
+        self._elsewhere, self._unchecked = kept, unchecked
         for tab in self.tabs():
             tab.forget_repos(paths)
         noun = "repository" if len(paths) == 1 else "repositories"
@@ -1375,6 +1634,7 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
             self._look_outside(force=True)
+            self._recheck_updates()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1414,6 +1674,15 @@ class MainWindow(QMainWindow):
                 self._status(STILL_WORKING, "warn")
             event.ignore()
             return
+        checking = next((tab for tab in self.tabs() if tab.checks_before_writing()), None)
+        if checking is not None and not self._close_warned:
+            self._close_warned = True
+            self.select_tab(checking)
+            self._status(
+                "Not applied yet, still checking for updates. Close again to stop here.", "warn"
+            )
+            event.ignore()
+            return
         if not self._closing_done:
             for tab in self.tabs():
                 if not tab.can_close():
@@ -1428,8 +1697,10 @@ class MainWindow(QMainWindow):
         self._loads.clear()
         self._batch = None
         jobs = [job for tab in self.tabs() for job, _, _ in tab.abandon()]
-        jobs += [job for job in (self._loader, self._job, *self._retired) if job is not None]
+        others = (self._loader, self._job, *self._retired, *self._update_jobs.values())
+        jobs += [job for job in others if job is not None]
         self._loader = self._job = None
+        self._update_jobs.clear()
         for job in jobs:
             job.token.cancel()
         for job in jobs:

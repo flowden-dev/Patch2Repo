@@ -192,7 +192,7 @@ def test_push_without_upstream_or_behind_remote_explains_the_next_step(
     run(other, "push", "-q")
     review = applied(engine, repo, patch.data)
     engine.commit(review, "Return two", engine.commit_plan(review))
-    with pytest.raises(CommitError, match="Pull them"):
+    with pytest.raises(CommitError, match="Pull in your Git program"):
         engine.push(repo)
     run(repo, "checkout", "-q", "-b", "topic")
     with pytest.raises(CommitError, match="no upstream"):

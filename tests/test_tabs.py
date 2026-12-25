@@ -362,6 +362,7 @@ def test_window_closes_while_a_file_is_read(qtbot, two, monkeypatch):
 def test_queued_apply_keeps_the_window_open(qtbot, two, monkeypatch):
     window = open_window(qtbot, two.store, two.archive)
     first, second = all_ready(qtbot, window, 2)
+    window.set_checks_updates(first.target(), False)
     monkeypatch.setattr(window, "may_start", lambda *args: False)
     first.ack.setChecked(True)
     first.apply()
@@ -534,7 +535,7 @@ def test_only_apply_in_repositories_committed_elsewhere(qtbot, tmp_path, two):
         window.set_option(key, True)
     beta, alpha = all_ready(qtbot, window, 2)
     window.select_tab(beta)
-    window._update_elsewhere_action()
+    window._update_repo_actions()
     assert "beta" in window._elsewhere_action.text()
     window._elsewhere_action.trigger()
     assert beta.apply_button.text().strip() == "Apply patch"
@@ -565,16 +566,22 @@ def test_repositories_committed_elsewhere_are_kept_in_settings(qtbot, two):
     qtbot.waitUntil(window.idle)
     dialog = SettingsDialog(window, "Repositories")
     qtbot.addWidget(dialog)
-    rows = [dialog.repo_list.item(i) for i in range(dialog.repo_list.count())]
-    row = next(item for item in rows if item.text().strip() == str(two.alpha))
-    row.setCheckState(Qt.CheckState.Checked)
+    rows = [dialog.repo_list.topLevelItem(i) for i in range(dialog.repo_list.topLevelItemCount())]
+    row = next(item for item in rows if item.text(0) == str(two.alpha))
+    assert row.checkState(1) == Qt.CheckState.Checked
+    row.setCheckState(1, Qt.CheckState.Unchecked)
+    row.setCheckState(2, Qt.CheckState.Checked)
     assert dialog.values()["commit_elsewhere"] == [str(two.alpha)]
+    assert dialog.values()["skip_update_check"] == [str(two.alpha)]
+    window.set_checks_updates(two.alpha, False)
     window.set_commits_elsewhere(two.alpha, True)
     window.set_commits_elsewhere(two.beta, True)
     assert open_window(qtbot, two.store).commits_elsewhere(two.alpha)
     window._forget_repos([str(two.alpha)])
     assert not window.commits_elsewhere(two.alpha)
     assert two.store.get("commit_elsewhere") == [str(two.beta)]
+    assert window.checks_updates(two.alpha)
+    assert two.store.get("skip_update_check") == []
 
 
 def test_committed_patch_is_not_offered_again(qtbot, tmp_path, repo, patch):
@@ -674,7 +681,11 @@ def test_close_tab_and_drafts_ask_first(qtbot, two, monkeypatch):
 
 def test_writes_wait_for_other_jobs_on_the_same_repository(tmp_path):
     def tab(scope):
-        return SimpleNamespace(job_scope=lambda: scope, looks_at=lambda root: False)
+        return SimpleNamespace(
+            job_scope=lambda: scope,
+            looks_at=lambda root: False,
+            waits_before=lambda other: False,
+        )
 
     root = str(tmp_path)
     for others, kind, target, allowed in (
@@ -686,6 +697,8 @@ def test_writes_wait_for_other_jobs_on_the_same_repository(tmp_path):
         ([tab(("write", str(tmp_path / "x")))], "read", root, True),
         ([tab(("write", root))], "local", "", True),
         ([tab(None)], "write", root, True),
+        ([tab(("check", root))], "write", root, True),
+        ([tab(("write", root))], "check", root, False),
     ):
         host = SimpleNamespace(_job=None, _retired={}, tabs=lambda others=others: others)
         assert MainWindow.may_start(host, object(), kind, target) is allowed
@@ -694,6 +707,22 @@ def test_writes_wait_for_other_jobs_on_the_same_repository(tmp_path):
     assert MainWindow.may_start(ending, object(), "read", root)
     busy = SimpleNamespace(_job=object(), tabs=lambda: [])
     assert not MainWindow.may_start(busy, object(), "read", root)
+
+
+def test_a_later_patch_waits_from_its_first_step(tmp_path):
+    root = str(tmp_path)
+    earlier = SimpleNamespace(
+        job_scope=lambda: None,
+        looks_at=lambda _: False,
+        waits_before=lambda other: True,
+        target=lambda: root,
+    )
+    host = SimpleNamespace(_job=None, _retired={}, tabs=lambda: [earlier])
+    committing, checking = SimpleNamespace(_doing="commit"), SimpleNamespace(_doing="")
+    assert not MainWindow.may_start(host, committing, "read", root)
+    assert not MainWindow.may_start(host, committing, "write", root)
+    assert MainWindow.may_start(host, checking, "read", root)
+    assert MainWindow.may_start(host, committing, "read", str(tmp_path / "x"))
 
 
 def test_about_and_shortcuts_need_no_close_button(qtbot, tmp_path, repo, patch):

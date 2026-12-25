@@ -7,6 +7,9 @@ Git repositories. Match four-space Python formatting and lowercase comments.
 Required invariants:
 - Apply never stages or commits. Commit and push run only on a user action, commit
   only the patch's paths and never reset, stash, fetch, amend, force or set upstreams
+- An update runs only on a user action and only fast-forwards, through `updates.py`. It never
+  merges, rebases, stashes or replaces local work, including ignored and hidden files
+- The update check changes no branch, index or file. It is on by default and off per repository
 - Never partially apply or auto-reverse
 - Compare the exact immutable patch and before/after files the user reviewed; the only accepted
   difference is a file exactly as an earlier patch applied from the same window left it
@@ -23,7 +26,8 @@ Required invariants:
 - Settings and recovery failures must remain visible
 - Commit related preferences together, close connections promptly, then update the UI
 - Explorer integration is per user and preserves the default file association
-- No network access except `git push` when the user asks for it
+- No network access except `git push` when the user asks for it and the update check for the
+  repository of an open patch
 - Read ZIP bundles in memory with size limits; never extract them
 - Report and patch text is data: escape it when shown, never run commands from it
 - The code-patcher skill (github.com/flowden-dev/skills) writes the ZIP layout and report format

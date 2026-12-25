@@ -120,6 +120,25 @@ Apply changes working files only. New files stay untracked until you commit, not
 
 When another open patch targets the same repository, it is checked again after each apply and after each commit. If its files are unchanged, its review marks and confirmation stay. If the other patch touched the same files, the preview is rebuilt and needs a new review.
 
+## Updates from the server
+
+When a patch is open, the button next to the repository shows how your branch compares with its server:
+
+| Button | Meaning | Click |
+| --- | --- | --- |
+| Up to date | You have every commit from the server | Checks again |
+| Update 3 | Three commits are missing. The tooltip lists them | Updates now |
+| Not in sync | Both sides have commits the other does not have | Shows the details |
+| Not checked | The server did not answer. The tooltip says why | Tries again and may ask you to sign in |
+
+**Apply** asks the server once more, unless it was asked within the last 30 seconds and nothing happened since. If commits are missing, it shows them and asks what to do. **Apply only** is remembered until the server has something newer. **Commit** asks as well when commits arrived after the apply.
+
+An update moves your branch forward to the commit you were shown, like `git merge --ff-only`. Your uncommitted work stays. The update is refused if it would replace a file you changed, a new file Git does not know yet, an ignored file, or a file you hid with `--assume-unchanged` or `--skip-worktree`. If you have commits that are not on the server and the server has new ones too, Patch2Repo does not merge them. Do that in your Git program.
+
+Submodules keep their version. The Log tab names those with a newer one.
+
+Branches without an upstream and a detached HEAD are applied without a question. To switch the check off for a repository, use **Settings → Repositories** or **Check … for updates before applying** in the menu next to the main button. Patch2Repo then never contacts the server of that repository, except when you push.
+
 ## Commit and push
 
 ![The Commit tab after applying a patch](images/commit.png)
@@ -197,7 +216,7 @@ A `before_sha256` of `null` means the file did not exist; an `after_sha256` of `
 
 **Commit** holds the switches described above and whether the message is copied after Apply.
 
-**Repositories** lists the saved repositories. **Forget missing folders** cleans up repositories that were moved or deleted. The repository folders themselves are never changed.
+**Repositories** lists the saved repositories with two boxes each: **Check for updates** and **Only apply**. **Forget missing folders** cleans up repositories that were moved or deleted. The repository folders themselves are never changed.
 
 **System** controls the Explorer menu and shows the data folder. Tick where **Open with Patch2Repo** should appear: patch files, ZIP archives, folders. When the menu is installed, saving applies the change right away. **Install / repair** registers the ticked entries again and **Remove menu** removes them all. **Open data folder** opens the folder with settings, recovery copies and the log.
 

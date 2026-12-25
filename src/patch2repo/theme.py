@@ -159,8 +159,10 @@ QToolButton#stepNext {{ color: {C.SIGNAL}; background: {C.SIGNAL_SOFT}; border-c
 QToolButton#stepNext:hover {{ background: #133746; }}
 QToolButton#stepNext:pressed {{ background: {C.PANEL}; }}
 QToolButton#stepNext:disabled {{ color: {C.FAINT}; background: {C.PANEL}; border-color: {C.LINE}; }}
-QPushButton#queue {{ color: {C.AMBER}; border-color: #6a4c18; background: {C.AMBER_SOFT}; font-family: {m}; font-weight: 700; }}
-QPushButton#queue:hover {{ background: #3a2c14; }}
+QPushButton#updates {{ color: {C.DIM}; background: transparent; border-color: transparent; padding: 5px 9px; }}
+QPushButton#updates:hover {{ background: {C.RAISED}; border-color: {C.LINE}; }}
+QPushButton#updates[state="behind"], QPushButton#updates[state="diverged"] {{ color: {C.AMBER}; border-color: #6a4c18; background: {C.AMBER_SOFT}; font-weight: 600; }}
+QPushButton#updates[state="behind"]:hover, QPushButton#updates[state="diverged"]:hover {{ background: #3a2c14; }}
 QPushButton#primary {{ background: {C.SIGNAL}; color: {C.VOID}; border: 1px solid #8cefff; font-family: {m}; font-size: 10pt; font-weight: 700; padding: 8px 22px; }}
 QPushButton#primary:hover {{ background: #7debff; }}
 QPushButton#primary:pressed {{ background: #2bc4e2; }}
@@ -240,9 +242,9 @@ QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
 QCheckBox {{ spacing: 8px; background: transparent; }}
-QCheckBox::indicator, QListWidget#repoChoices::indicator {{ width: 15px; height: 15px; border: 1px solid {C.LINE_STRONG}; border-radius: 3px; background: {C.RAISED}; }}
+QCheckBox::indicator, QTreeWidget#repoChoices::indicator {{ width: 15px; height: 15px; border: 1px solid {C.LINE_STRONG}; border-radius: 3px; background: {C.RAISED}; }}
 QCheckBox::indicator:hover {{ border-color: {C.SIGNAL_LINE}; }}
-QCheckBox::indicator:checked, QListWidget#repoChoices::indicator:checked {{ background: {C.SIGNAL}; border-color: {C.SIGNAL}; image: url("{_asset("check.svg")}"); }}
+QCheckBox::indicator:checked, QTreeWidget#repoChoices::indicator:checked {{ background: {C.SIGNAL}; border-color: {C.SIGNAL}; image: url("{_asset("check.svg")}"); }}
 QCheckBox::indicator:disabled {{ background: {C.PANEL}; border-color: {C.LINE}; }}
 QCheckBox:disabled {{ color: {C.FAINT}; }}
 QCheckBox#ack[ready="true"] {{ color: {C.SIGNAL}; }}

@@ -26,6 +26,7 @@ Patch2Repo is a Windows app for working with `.patch` files. Open one from Explo
 - Shows Markdown files formatted, changes included, with a button for the raw text
 - Walks through every change, file and patch with a single button or <kbd>F8</kbd>
 - Applies, commits and pushes in one click, or step by step if you prefer
+- Notices when teammates pushed new commits and offers to update before it applies
 - Takes the commit message and to-do list from the report in a [code-patcher](#use-it-with-an-ai-agent) ZIP
 - Lets you correct a file before applying and saves your edit back into the patch
 - Opens files in Visual Studio, VS Code or Notepad++ at the line you are looking at
@@ -50,9 +51,10 @@ You can install the skill from the [skills repository](https://github.com/flowde
 
 ## What happens when you click Apply
 
-1. Patch2Repo checks the patch and your files again. If anything changed since your review, it stops.
-2. It saves the original files to a recovery ZIP.
-3. Git applies the whole patch or nothing, and the result is compared byte for byte with the preview.
+1. Patch2Repo asks the server for new commits. If there are any, you decide whether to update first. You can switch this off per repository.
+2. It checks the patch and your files again. If anything changed since your review, it stops.
+3. It saves the original files to a recovery ZIP.
+4. Git applies the whole patch or nothing, and the result is compared byte for byte with the preview.
 
 A commit contains only the files of that patch, so your other work stays as it is. Committing and pushing automatically are off until you turn them on, and a push is never forced. The [safety notes](docs/safety.md) list everything that is checked and which patches are refused.
 

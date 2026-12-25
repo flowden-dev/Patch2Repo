@@ -19,13 +19,14 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QPushButton,
     QSpinBox,
     QTabWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -38,6 +39,7 @@ from .storage import path_key
 from .theme import MONO_FAMILY, C
 
 REPOSITORY_URL = "https://github.com/flowden-dev/Patch2Repo"
+COL_PATH, COL_UPDATES, COL_ONLY = range(3)
 PAGES = ("General", "Commit", "Repositories", "System")
 OPTION_GROUPS = (
     (
@@ -218,16 +220,26 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.repo_heading)
         layout.addWidget(
             _note(
-                "Tick the repositories you commit and push in another program, such as Visual "
-                "Studio. Patch2Repo then only applies patches there.",
+                "Check for updates asks the server for new commits before a patch is applied. "
+                "Only apply is for repositories you commit and push in another program, such as "
+                "Visual Studio.",
                 "dim",
             )
         )
-        self.repo_list = QListWidget()
+        self.repo_list = QTreeWidget()
         self.repo_list.setObjectName("repoChoices")
         self.repo_list.setMinimumHeight(220)
         self.repo_list.setIconSize(QSize(14, 14))
-        self.repo_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        self.repo_list.setRootIsDecorated(False)
+        self.repo_list.setHeaderLabels(["Repository", "Check for updates", "Only apply"])
+        header = self.repo_list.header()
+        header.setStretchLastSection(False)
+        header.setSectionsMovable(False)
+        header.setSectionResizeMode(COL_PATH, QHeaderView.ResizeMode.Stretch)
+        for column in (COL_UPDATES, COL_ONLY):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self.repo_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.repo_list.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         layout.addWidget(self.repo_list, 1)
         repo_buttons = QHBoxLayout()
         self.forget = QPushButton(icons.icon("trash"), " Forget selected")
@@ -239,6 +251,7 @@ class SettingsDialog(QDialog):
         repo_buttons.addStretch()
         layout.addLayout(repo_buttons)
         self._elsewhere = {path_key(path): path for path in window.elsewhere_repos()}
+        self._unchecked = {path_key(path): path for path in window.unchecked_repos()}
         self._fill_repos()
         self.repo_list.itemChanged.connect(self._repo_ticked)
         self.pages.addTab(repositories, icons.icon("repo"), "Repositories")
@@ -368,12 +381,17 @@ class SettingsDialog(QDialog):
         else:
             self.editor_note.setText("Not found on this computer.")
 
-    def _repo_ticked(self, item):
-        path = item.data(Qt.ItemDataRole.UserRole)
-        if item.checkState() == Qt.CheckState.Checked:
-            self._elsewhere[path_key(path)] = path
-        else:
-            self._elsewhere.pop(path_key(path), None)
+    def _repo_ticked(self, item, column):
+        path = item.data(COL_PATH, Qt.ItemDataRole.UserRole)
+        ticked = item.checkState(column) == Qt.CheckState.Checked
+        for owner, paths, listed in (
+            (COL_ONLY, self._elsewhere, ticked),
+            (COL_UPDATES, self._unchecked, not ticked),
+        ):
+            if column == owner:
+                paths.pop(path_key(path), None)
+                if listed:
+                    paths[path_key(path)] = path
 
     def _fill_repos(self):
         blocker = QSignalBlocker(self.repo_list)
@@ -381,16 +399,21 @@ class SettingsDialog(QDialog):
         repos = self.window.saved_repos()
         for path in repos:
             exists = Path(path).is_dir()
-            item = QListWidgetItem(f" {path}")
-            item.setData(Qt.ItemDataRole.UserRole, path)
-            item.setSizeHint(QSize(0, 28))
-            ticked = path_key(path) in self._elsewhere
-            item.setCheckState(Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked)
-            item.setToolTip(path if exists else f"{path}\nThis folder no longer exists.")
+            item = QTreeWidgetItem([path, "", ""])
+            item.setData(COL_PATH, Qt.ItemDataRole.UserRole, path)
+            item.setSizeHint(COL_PATH, QSize(0, 28))
+            for column, ticked in (
+                (COL_UPDATES, path_key(path) not in self._unchecked),
+                (COL_ONLY, path_key(path) in self._elsewhere),
+            ):
+                item.setCheckState(
+                    column, Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked
+                )
+            item.setToolTip(COL_PATH, path if exists else f"{path}\nThis folder no longer exists.")
             if not exists:
-                item.setIcon(icons.icon("x-circle", "error"))
-                item.setForeground(Qt.GlobalColor.gray)
-            self.repo_list.addItem(item)
+                item.setIcon(COL_PATH, icons.icon("x-circle", "error"))
+                item.setForeground(COL_PATH, Qt.GlobalColor.gray)
+            self.repo_list.addTopLevelItem(item)
         blocker.unblock()
         heading = self.repo_heading.findChild(QLabel, "cardTitle")
         heading.setText(f"Saved repositories  ({len(repos)})")
@@ -401,10 +424,12 @@ class SettingsDialog(QDialog):
         if paths and self.window._forget_repos(paths):
             for path in paths:
                 self._elsewhere.pop(path_key(path), None)
+                self._unchecked.pop(path_key(path), None)
             self._fill_repos()
 
     def _forget_selected(self):
-        paths = [item.data(Qt.ItemDataRole.UserRole) for item in self.repo_list.selectedItems()]
+        chosen = self.repo_list.selectedItems()
+        paths = [item.data(COL_PATH, Qt.ItemDataRole.UserRole) for item in chosen]
         self._forget(paths)
 
     def _forget_missing(self):
@@ -429,8 +454,158 @@ class SettingsDialog(QDialog):
             "editor_paths": paths,
             "menu_kinds": self._chosen_kinds(),
             "commit_elsewhere": list(self._elsewhere.values()),
+            "skip_update_check": list(self._unchecked.values()),
             **{key: box.isChecked() for key, box in self.options.items()},
         }
+
+
+def _shown(names, limit: int = 3) -> str:
+    text = ", ".join(names[:limit])
+    return text + (f" and {len(names) - limit} more" if len(names) > limit else "")
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def describe_update(state) -> str:
+    """One or two sentences about a repository that is not simply up to date."""
+    if state.status == "failed":
+        return f"{state.problem} So the repository may be out of date."
+    if state.status == "diverged":
+        own = "1 commit" if state.ahead == 1 else f"{state.ahead} commits"
+        return (
+            f"{state.branch} has {own} the server does not have, and {state.upstream} has "
+            f"{state.missing} you don't have. Patch2Repo does not merge them. Pull in your Git "
+            "program."
+        )
+    return f"{state.branch} is {state.missing} behind {state.upstream}."
+
+
+class UpdateDialog(QDialog):
+    """Asks what to do about repositories that are not up to date.
+
+    `items` holds (state, outlook, files the update shares with the patch)."""
+
+    def __init__(self, window, kind: str, items: list):
+        super().__init__(window)
+        self.choice = "cancel"
+        self.setMinimumWidth(520)
+        states = [state for state, _, _ in items]
+        behind = [state for state in states if state.status == "behind"]
+        failed = [state for state in states if state.status == "failed"]
+        single = states[0] if len(states) == 1 else None
+        if single is None:
+            title = f"{len(states)} repositories need a look"
+        elif single.status == "behind":
+            title = f"{single.name} has an update"
+        elif single.status == "diverged":
+            title = f"{single.name} and its server differ"
+        else:
+            title = f"{single.name} could not be checked"
+        self.setWindowTitle(title)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(10)
+        heading = QLabel(title)
+        heading.setObjectName("bigTitle")
+        heading.setTextFormat(Qt.TextFormat.PlainText)
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
+        can_update = bool(behind)
+        for state, outlook, shared in items:
+            text = describe_update(state)
+            layout.addWidget(self._text(text if single else f"{state.name}: {text}", "text"))
+            if single and state.commits:
+                layout.addWidget(self._commits(state))
+            if state.status == "behind":
+                layout.addWidget(self._text(self._effect(kind, outlook, shared, single), "dim"))
+                if kind == "commit" and shared:
+                    can_update = False
+        held = [state for state in states if state.behind]
+        if kind == "apply" and held and window and window.option("commit_after_apply"):
+            skipped = "Apply only" if single else "Apply without updating"
+            text = f"{skipped} changes the files and leaves the commit to you, because a push "
+            layout.addWidget(self._text(text + "would be refused.", "dim"))
+        self.stop = QCheckBox(f"Don't check {single.name} for updates again" if single else "")
+        self.stop.setVisible(single is not None)
+        layout.addSpacing(4)
+        layout.addWidget(self.stop)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addStretch()
+        again = any(shared for _, _, shared in items)
+        verb = "commit" if kind == "commit" else "review again" if single and again else "apply"
+        if failed and not behind:
+            self._choice(row, "Try again", "retry", "refresh")
+        skip = f"{kind.capitalize()} anyway" if failed and single else f"{kind.capitalize()} only"
+        if single is None:
+            skip = f"{kind.capitalize()} without updating"
+        self._choice(row, skip, "skip", "commit" if kind == "commit" else "bolt")
+        if can_update:
+            main = self._choice(row, f"Update and {verb}", "update", "save")
+            main.setObjectName("batch")
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        layout.addLayout(row)
+        first = "update" if can_update else "retry" if failed and not behind else ""
+        self._focus = next((b for b in self.buttons() if b.property("choice") == first), cancel)
+        self._focus.setDefault(True)
+        self._focus.setFocus()
+
+    @staticmethod
+    def _text(text: str, name: str) -> QLabel:
+        label = _note(text, name)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        return label
+
+    def _commits(self, state) -> QLabel:
+        lines = [
+            f"{c.short}  {_cut(c.subject, 38)}  ({_cut(c.author, 14)})" for c in state.commits[:6]
+        ]
+        if state.behind > len(lines):
+            lines.append(f"and {state.behind - len(lines)} more")
+        label = QLabel("\n".join(lines))
+        label.setObjectName("commitText")
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        return label
+
+    @staticmethod
+    def _effect(kind: str, outlook: str, shared: list, single) -> str:
+        if not shared:
+            return f"The update does not touch the files of {'this patch' if single else 'your patches'}."
+        if kind == "commit":
+            return (
+                f"The update also changes {_shown(shared)}, which you have changed here. So it "
+                "cannot be installed before this commit. Commit, then pull in your Git program."
+            )
+        if outlook == "applied":
+            return "The update already contains this patch."
+        if outlook == "conflict":
+            return (
+                f"The update also changes {_shown(shared)}, and the patch does not fit that "
+                "version. After the update you need a new patch."
+            )
+        return f"The update also changes {_shown(shared)}, so you review the patch once more."
+
+    def _choice(self, row, text: str, choice: str, icon_name: str) -> QPushButton:
+        button = QPushButton(icons.icon(icon_name, "signal" if choice == "update" else "dim"), "")
+        button.setText(f" {text}")
+        button.setProperty("choice", choice)
+        button.clicked.connect(lambda: self._choose(choice))
+        row.addWidget(button)
+        return button
+
+    def buttons(self) -> list[QPushButton]:
+        return [b for b in self.findChildren(QPushButton) if b.property("choice")]
+
+    def _choose(self, choice: str):
+        self.choice = choice
+        self.accept()
+
+    def stops_checking(self) -> bool:
+        return self.stop.isVisibleTo(self) and self.stop.isChecked()
 
 
 class AboutDialog(QDialog):
