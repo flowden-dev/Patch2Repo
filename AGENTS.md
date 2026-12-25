@@ -10,7 +10,12 @@ Required invariants:
 - An update runs only on a user action and only fast-forwards, through `updates.py`. It never
   merges, rebases, stashes or replaces local work, including ignored and hidden files
 - The update check changes no branch, index or file. It is on by default and off per repository
-- Never partially apply or auto-reverse
+- Never partially apply or auto-reverse. Undo runs only on a user action, only from the recovery
+  copy, and only while every file is as the apply left it and nothing was committed or staged
+- Looking up names only reads. Stop it before a write to the repository (`stop_code_tools`)
+- Removing comments must leave exactly the same code; when in doubt the comment stays
+- Messages for an agent only go to the clipboard. Paths in them are relative to the repository, and
+  the home folder of the user is replaced
 - Compare the exact immutable patch and before/after files the user reviewed; the only accepted
   difference is a file exactly as an earlier patch applied from the same window left it
 - Never apply after stale review, failed checks or unresolved ambiguity

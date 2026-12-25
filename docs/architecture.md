@@ -49,6 +49,8 @@ flowchart LR
    the patch's paths from stdin and the message from a file. Other staged work is
    untouched. If Git refuses the commit, the intent-to-add marks are removed again.
 10. Push only on request, with a plain `git push` to the configured upstream.
+11. Undo only on request, from the recovery bundle, while every file still is as the apply
+    left it and nothing was committed or staged.
 
 ## Boundaries
 
@@ -62,22 +64,31 @@ flowchart LR
 | `cancel.py` | Cancellation of reads and their Git processes |
 | `engine.py` | Checks, sandbox preview, repository detection, guarded apply, commit and push |
 | `notes.py` | Delivery report and format-patch commit message parsing |
+| `symbols.py` | Scopes and declarations of one source file, without a compiler |
+| `lookup.py` | Declarations and usages in the repository with the patch on top |
+| `cleanup.py` | Finds and removes the comments a patch adds |
+| `feedback.py` | Review comments and the messages for the author of a patch |
 | `storage.py` | SQLite preferences/history, legacy import, recovery data |
 | `integration.py` | Per-user Explorer verbs per kind, quoting, removal and old copy cleanup |
 | `desktop.py` | Title bars, Explorer reveal, editor detection and commands |
+| `visualstudio.py` | Opens a file at a line in a running Visual Studio |
 | `diff.py` | Bounded diff alignment and syntax spans |
 | `markdown.py` | Markdown to aligned blocks, cleaned HTML and change runs |
 | `formatted.py` | View for formatted comparisons and the edit preview |
 | `theme.py`, `icons.py` | Palette, bundled fonts, style sheet, SVG icon engine |
 | `widgets.py` | Code editor, gutters, synchronized diff panes |
 | `overview.py` | Integrated change scrollbars, cached markers and count rendering |
-| `components.py` | Status banner, scan strip, repository picker, file checklist, notes and commit views |
-| `dialogs.py` | Settings, About and keyboard shortcut dialogs |
+| `components.py` | Status banner, scan strip, repository picker, file checklist, tool palette, notes and commit views |
+| `peek.py` | Popups on top of the code: hover card, declarations, usages, comments |
+| `codetools.py` | Connects a comparison with name lookups and review comments |
+| `dialogs.py` | Settings, About, keyboard shortcuts, new comments and problem dialogs |
+| `history.py` | The list of applied patches |
+| `jobs.py` | A cancellable background job |
 | `review.py` | One patch tab: background jobs, review state, apply, commit and push |
 | `window.py` | Patch tabs, job coordination between tabs, batch actions, settings |
 | `app.py` | Arguments, startup, styling and single-instance handoff |
 
-`patch`, `binary`, `git`, `engine`, `notes`, `sources`, `storage`, `diff` and `markdown` import no Qt widgets.
+`patch`, `binary`, `git`, `engine`, `notes`, `sources`, `storage`, `diff`, `markdown`, `symbols`, `lookup`, `cleanup`, `feedback` and `visualstudio` import no Qt widgets.
 
 Preference connections commit or roll back within a scope and close immediately.
 Related settings are committed together; live UI settings change only after the
@@ -130,6 +141,38 @@ on each other in order.
 Without the update, `_held` carries the reason and stops the chain after the apply, or before
 the push when only the commit was asked for.
 
+## Names and usages
+
+`symbols.CodeFile` masks comments and text with spaces of the same length, so every offset stays
+valid, and finds scopes with one pass over the braces, or the indentation in Python. A name is
+a declaration when the code in front of it reads like a type and the code behind it fits. This
+needs no include paths or project files, which a patch does not come with. The patterns avoid nested
+repetition and long headers are cut, so broken code cannot make them slow.
+
+`lookup.Workspace` answers questions for one review. Files of the patch come from
+`review.after`, all others from the working folder, and `git grep` names the files worth
+reading. Candidates are ranked by the class before `.`, `->` or `::`, the class around the name,
+included headers and distance. A local name stays inside its function.
+
+`CodeTools.run` starts these questions as render-like jobs: they never block a control, and a
+newer question for the same slot cancels the older one. `MainWindow.stop_code_tools` ends them in
+every tab of a repository before something writes to it, because an open file cannot be replaced on
+Windows.
+
+The scopes for the bar above the code are computed together with the comparison. If that fails,
+the bar stays empty and the comparison is shown.
+
+## Changing the patch
+
+An edit and the removal of comments share one path: `rebuild_files` generates the sections of the
+changed files again, the result is reviewed, and it has to produce exactly the wanted bytes and leave
+all other files as they were. Only then is the patch saved. A file that no longer differs from
+the working folder leaves the patch. A patch opened from the history has no file, so its changes stay in the
+window until **Save copy**.
+
+`cleanup.py` takes a comment for new when its lines are new, and no removed comment with the same or a
+similar text is left to match it with.
+
 ## Closing during work
 
 Every `Job` carries a `cancel.Token`. Its thread publishes the token in a context variable,
@@ -158,6 +201,16 @@ is committed or pushed because of this check; both still need a click.
 The setting `commit_elsewhere` lists repositories where Patch2Repo only applies.
 `MainWindow.commits_elsewhere` compares them by `path_key`. For these, `ReviewTab.apply` does
 not start the commit chain, and `offers_commit` keeps them out of the main button and Commit all.
+`ReviewTab.go_through` is the exception for one patch. It sets `_through` for this run and uses the
+same chain, so every check of apply, commit and push still applies.
+
+## Visual Studio
+
+`devenv.exe /edit` hands the file to a running instance and drops the line. `visualstudio.py`
+therefore looks up the instances in the running object table of Windows and calls their automation
+interface with ctypes: open the file, go to the line, bring the window to the front. It prefers the
+instance whose solution lies in the repository, waits up to four seconds while Visual Studio is busy, and
+runs in a background job. Without a running instance, or when a step fails, the command line is used.
 
 ## Review flow in a tab
 
@@ -216,7 +269,7 @@ back, so lines the user does not touch keep their exact bytes.
 ## Safety contract
 
 No reset, stash, merge commit, rebase, amend, force push, partial apply, automatic
-reversal, whitespace repair, permissive ownership override or three-way fallback. The
+reversal, undo over newer work, whitespace repair, permissive ownership override or three-way fallback. The
 branch only moves by a commit or a fast-forward the user asked for. Apply never
 stages or commits. Commit and push happen only on a user action; a commit names the
 patch's paths explicitly, so other staged work is never included. Git is

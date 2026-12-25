@@ -12,7 +12,12 @@ import time
 import zipfile
 from pathlib import Path
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# popups need a screen that is larger than the default one. The path has to be relative,
+# because Qt splits this value at colons
+os.environ.setdefault(
+    "QT_QPA_PLATFORM",
+    f"offscreen:configfile={os.path.relpath(Path(__file__).with_name('demo-screen.json'))}",
+)
 os.environ.setdefault("QT_SCALE_FACTOR", "2")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -20,11 +25,13 @@ from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QApplication
 
+from patch2repo import cleanup
 from patch2repo.app import configure
 from patch2repo.components import ROLE_LABEL, mono
-from patch2repo.dialogs import SettingsDialog, ShortcutsDialog, UpdateDialog
+from patch2repo.dialogs import CleanupDialog, SettingsDialog, ShortcutsDialog, UpdateDialog
 from patch2repo.engine import Engine
-from patch2repo.storage import Store
+from patch2repo.history import HistoryDialog
+from patch2repo.storage import HistoryEntry, Store
 from patch2repo.theme import C
 from patch2repo.updates import Incoming, UpdateState
 from patch2repo.window import TAB_COMMIT, TAB_NOTES, MainWindow
@@ -39,6 +46,7 @@ FILES = {
 template <typename T, std::size_t Capacity>
 class RingBuffer {
 public:
+    // Adds a value. Returns false when the buffer is full.
     bool push(const T& value) {
         if (count == Capacity)
             return false;
@@ -171,7 +179,8 @@ CHANGED = {
     )
     .replace(
         "    std::size_t count = 0;\n",
-        "    std::size_t count = 0;\n    mutable std::mutex guard;\n",
+        "    std::size_t count = 0;\n    // shared by the sensor thread and the UI\n"
+        "    mutable std::mutex guard;\n",
     ),
     "src/sensor_hub.cpp": FILES["src/sensor_hub.cpp"]
     .replace(
@@ -196,7 +205,7 @@ def export(source: Path, target: Path) -> int:
     samples = json.loads(source.read_text(encoding="utf-8"))
     with target.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=FIELDS, extrasaction="ignore")
-        writer.writeheader()
+        writer.writeheader()  # spreadsheets need the column names
         writer.writerows(samples)
     return len(samples)
 
@@ -337,6 +346,15 @@ ONE_CLICK = (
     "push_after_commit",
     "close_after_apply",
 )
+# (days ago, patch, repository, title, commit, subject, pushed, undone)
+EARLIER = (
+    (0.1, "game-tools", "Faster texture import", "4c19e02", "Import textures in parallel", 1, 0),
+    (1, "shader-lab", "Preview on two screens", "b7730fd", "Remember the preview window", 1, 0),
+    (1.2, "shader-lab", "Preview on two screens", "", "", 0, 1),
+    (3, "notes-cli", "Search in archived notes", "91ae6c4", "Search archived notes too", 0, 0),
+    (9, "dotfiles", "Shorter prompt", "0de85b1", "Shorten the prompt", 1, 0),
+    (16, "build-scripts", "Reuse the compiler cache", "e2f4a90", "Keep the cache in CI", 1, 0),
+)
 OTHER_REPOS = ("game-tools", "notes-cli", "shader-lab", "dotfiles", "build-scripts")
 
 
@@ -441,6 +459,71 @@ def main():
             widget.grab().save(str(target))
             shots.append(target)
 
+        def save_popup(name, popup):
+            """The window with a popup on top, which is a window of its own."""
+            label_paths()
+            QApplication.processEvents()
+            image = window.grab()
+            painter = QPainter(image)
+            painter.drawPixmap(popup.pos() - window.pos(), popup.grab())
+            painter.end()
+            target = output / name
+            image.save(str(target))
+            shots.append(target)
+
+        def spot(tab, needle, name):
+            """Row and column of a name in the new version."""
+            for row, line in enumerate(tab.diff.right.lines):
+                if needle in line.text:
+                    return row, line.text.index(needle) + needle.index(name)
+            raise ValueError(needle)
+
+        def save_comments(tab):
+            tools = tab.tools
+            row, _ = spot(tab, "dropped.fetch_add", "dropped")
+            tools.write_remark(True, row)
+            box = tools._remark_popup
+            box.editor.setPlainText("Why relaxed? The UI reads this value too.")
+            save_popup("comments.png", box)
+            box.cancel()
+
+        def save_cleanup(tab):
+            dialog = CleanupDialog(tab, cleanup.find(tab.review), tab._current)
+            dialog.patch_chip.click()
+            dialog.show()
+            save("cleanup.png", dialog)
+            dialog.close()
+
+        def save_once(tab):
+            window.set_commits_elsewhere(tab.target(), True)
+            QApplication.processEvents()
+            save("once.png", tab.dock)
+            window.set_commits_elsewhere(tab.target(), False)
+
+        def save_history():
+            now = time.time()
+            for days, repo, title, commit, subject, pushed, undone in EARLIER:
+                store.add_history(
+                    HistoryEntry(
+                        now - days * 86400,
+                        f"{repo}.patch",
+                        str(folder / "dev" / repo),
+                        title=title,
+                        branch="main",
+                        files=("src/main.cpp", "README.md"),
+                        added=42,
+                        removed=17,
+                        commit_id=commit,
+                        subject=subject,
+                        pushed=bool(pushed),
+                        undone=bool(undone),
+                    )
+                )
+            dialog = HistoryDialog(window)
+            dialog.show()
+            save("history.png", dialog)
+            dialog.close()
+
         def save_steps(name, tab):
             """The window with a number on each control of the usual workflow."""
             label_paths()
@@ -522,6 +605,20 @@ def main():
                 save("markdown-edit.png")
                 hub.cancel_edit(ask=False)
                 files = hub.patch.files
+                hub._select_file(next(i for i, c in enumerate(files) if c.path.endswith("hub.cpp")))
+                state["step"] = 1.6
+            elif step == 1.6:
+                hub.diff.navigate(1)
+                hub.tools.look_up("usages", True, *spot(hub, "pending.push", "push"))
+                state["step"] = 1.7
+            elif step == 1.7:
+                popup = hub.tools.popup
+                if popup.found is None or popup.pages.currentIndex() != 0:
+                    return
+                save_popup("usages.png", popup)
+                popup.close()
+                save_comments(hub)
+                save_cleanup(hub)
                 for key in ONE_CLICK:
                     window.set_option(key, True)
                 for tab in tabs:
@@ -532,6 +629,7 @@ def main():
                 state["step"] = 2
             elif step == 2:
                 save_steps("steps.png", hub)
+                save_once(hub)
                 for key in ONE_CLICK:
                     window.set_option(key, False)
                 save_dialogs()
@@ -549,6 +647,14 @@ def main():
                 save("push.png")
                 state["step"] = 5
             elif step == 5 and packs.stage == "pushed":
+                window.set_option("push_after_commit", False)
+                window.select_tab(hub)
+                hub.ack.setChecked(True)
+                hub.apply()
+                state["step"] = 6
+            elif step == 6 and hub.stage == "committed":
+                save("todo.png")
+                save_history()
                 timer.stop()
                 window.close()
                 app.quit()
@@ -556,9 +662,9 @@ def main():
         timer = QTimer(window)
         timer.timeout.connect(tick)
         timer.start(120)
-        QTimer.singleShot(40000, app.quit)
+        QTimer.singleShot(60000, app.quit)
         app.exec()
-    if len(shots) < 9:
+    if len(shots) < 16:
         print("Screenshot capture did not complete.", file=sys.stderr)
         return 1
     for shot in shots:

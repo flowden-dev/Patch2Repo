@@ -738,15 +738,42 @@ class Engine:
         return review, self.commit_plan(review), self._in_last_commit(repo, patch)
 
     def _in_last_commit(self, repo: RepoState, patch: Patch) -> bool:
-        if not repo.head:
-            return False
+        return bool(repo.head) and self._contains(repo.root, patch, "HEAD")
+
+    def _contains(self, root: Path, patch: Patch, commit: str) -> bool:
+        """Whether a commit already has the result of a patch."""
         with tempfile.TemporaryDirectory(
             prefix="patch2repo-index-", ignore_cleanup_errors=True
         ) as directory:
             env = {"GIT_INDEX_FILE": str(Path(directory) / "index")}
-            self.git.run(repo.root, "read-tree", "HEAD", extra_env=env).require()
+            self.git.run(root, "read-tree", commit, extra_env=env).require()
             check = ("apply", "--cached", "--check", "--reverse", "-p1", "-")
-            return self.git.run(repo.root, *check, data=patch.data, extra_env=env).code == 0
+            return self.git.run(root, *check, data=patch.data, extra_env=env).code == 0
+
+    def find_commit(self, root: Path, patch: Patch, since: float) -> Committed | None:
+        """The first commit after a point in time that contains a patch."""
+        entries = self.git.run(
+            root,
+            "--literal-pathspecs",
+            "log",
+            "--reverse",
+            "--max-count=200",
+            "--format=%H%x00%h%x00%ct%x00%s%x00%D%x1e",
+            f"--since={int(since) - 5}",
+            "HEAD",
+            "--",
+            *patch.paths[:60],
+        )
+        if entries.code:
+            return None
+        for entry in entries.stdout.decode("utf-8", "replace").split("\x1e")[:12]:
+            fields = entry.strip("\n").split("\0")
+            if len(fields) < 5:
+                continue
+            cancel.check()
+            if self._contains(root, patch, fields[0]):
+                return Committed(fields[0], fields[1], "", fields[3], True, "")
+        return None
 
     def _differs_from_head(self, repo: RepoState, sandbox: Path, states) -> tuple[str, ...]:
         """Paths that had other uncommitted edits when the patch was applied."""
@@ -784,22 +811,28 @@ class Engine:
         return tuple(found)
 
     def rebuild(self, review: Review, index: int, content: bytes) -> Patch:
-        """Return the patch with one file's section regenerated so it produces content.
+        """Return the patch with one file's section regenerated so it produces content."""
+        return self.rebuild_files(review, {index: content})
+
+    def rebuild_files(self, review: Review, contents: dict[int, bytes]) -> Patch:
+        """Return the patch with the sections of some files regenerated from new contents.
 
         Git hashes both sides with the repository's own attributes and configuration,
-        into a throwaway object store, so the repository itself is never written."""
+        into a throwaway object store, so the repository itself is never written. A file
+        that no longer differs from the working folder leaves the patch."""
         from .edits import edit_blocker, modes
 
-        patch = review.patch
-        change = patch.files[index]
-        blocker = edit_blocker(change)
-        if blocker:
-            raise PatchError(blocker)
-        repo = review.repo
-        path = change.path
-        before = next(state for state in review.before if state.path == path)
-        old_mode, new_mode = modes(change)
-        support_paths = tuple(p for p in attribute_paths((path,)) if p != path)
+        patch, repo = review.patch, review.repo
+        edits = {}
+        for index, content in contents.items():
+            change = patch.files[index]
+            blocker = edit_blocker(change)
+            if blocker:
+                raise PatchError(blocker)
+            before = next(state for state in review.before if state.path == change.path)
+            edits[index] = (change.path, before.content, content, *modes(change))
+        paths = tuple(path for path, *_ in edits.values())
+        support_paths = tuple(p for p in attribute_paths(paths) if p not in paths)
         validate_boundaries(repo, support_paths)
         with tempfile.TemporaryDirectory(prefix="patch2repo-edit-") as directory:
             folder = Path(directory).resolve()
@@ -825,17 +858,21 @@ class Engine:
             def git(*args, data=None):
                 return self.git.run(sandbox, *route, *args, data=data, extra_env=env).require()
 
-            def tree(mode: str, data: bytes | None) -> str:
+            def tree(side: int) -> str:
                 git("read-tree", "--empty")
-                if data is not None:
-                    oid = git("hash-object", "-w", f"--path={path}", "--stdin", data=data)
-                    blob = oid.stdout.decode().strip()
-                    git("update-index", "--add", "--cacheinfo", f"{mode},{blob},{path}")
+                rows = []
+                for edit in edits.values():
+                    path, data, mode = edit[0], edit[1 + side], edit[3 + side]
+                    if data is not None:
+                        oid = git("hash-object", "-w", f"--path={path}", "--stdin", data=data)
+                        blob = oid.stdout.decode().strip()
+                        rows.append(f"{mode} {blob}\t{path}\0".encode())
+                if rows:
+                    git("update-index", "-z", "--index-info", data=b"".join(rows))
                 return git("write-tree").stdout.decode().strip()
 
-            first = tree(old_mode, before.content)
-            second = tree(new_mode, content)
-            block = git(
+            first, second = tree(0), tree(1)
+            blocks = git(
                 "diff",
                 "--binary",
                 "--full-index",
@@ -847,13 +884,18 @@ class Engine:
                 "--dst-prefix=b/",
                 first,
                 second,
-                "--",
-                path,
             ).stdout
-        data = replace_block(patch, index, block)
-        if not re.search(rb"(?m)^diff --git ", data):
-            raise PatchError("After this edit the patch would change nothing.")
-        return Patch.parse(data, patch.name)
+        rebuilt = {}
+        if blocks:
+            for change in Patch.parse(blocks, patch.name).files:
+                rebuilt[change.path] = change.raw
+        # from the last file to the first, because a file may leave the patch
+        for index in sorted(edits, reverse=True):
+            data = replace_block(patch, index, rebuilt.get(edits[index][0], b""))
+            if not re.search(rb"(?m)^diff --git ", data):
+                raise PatchError("After this edit the patch would change nothing.")
+            patch = replace(patch, data=data)
+        return Patch.parse(patch.data, patch.name)
 
     def _listed(self, root: Path, args: tuple[str, ...], paths) -> set[str]:
         found = set()
@@ -1024,6 +1066,12 @@ class Engine:
                 result.detail,
             )
 
+    def is_pushed(self, root: Path, commit: str) -> bool:
+        """Whether a branch of a server is known to hold a commit."""
+        listing = ("for-each-ref", "--count=1", f"--contains={commit}", "refs/remotes")
+        result = self.git.run(root, *listing)
+        return not result.code and bool(result.stdout.strip())
+
     def unpushed(self, root: Path, branch: str) -> tuple[str, int]:
         """The upstream of a branch and how many commits it is missing."""
         name = self.git.run(
@@ -1108,6 +1156,9 @@ class Engine:
         manifest = {
             "schema": 1,
             "repo": str(review.repo.root),
+            "branch": review.repo.branch.decode("utf-8", "replace").strip(),
+            "head": review.repo.head.decode("ascii", "replace").strip(),
+            "staged": sorted(self._staged(review.repo, review.patch.paths)),
             "patch": review.patch.name,
             "patch_sha256": review.patch.digest,
             "created_utc": timestamp,
@@ -1193,3 +1244,185 @@ class Engine:
                 raise
             except (OSError, PatchError) as exc:
                 raise ApplyError(f"Apply status needs inspection: {exc}", backup) from exc
+
+    def _staged(self, repo: RepoState, paths) -> set[str]:
+        if not repo.head:
+            return self._listed(repo.root, ("ls-files", "-z"), paths)
+        listing = ("diff", "--cached", "--name-only", "-z", "--no-renames", "HEAD")
+        return self._listed(repo.root, listing, paths)
+
+    def undo_problem(self, saved: Recovery) -> str:
+        """Why an apply cannot be undone, or an empty string."""
+        repo = self.repo_state(saved.root)
+        if saved.branch != repo.branch.decode("utf-8", "replace").strip() and saved.known:
+            now = repo.branch_label
+            return f"The repository is on {now} now, but the patch was applied on {saved.branch}."
+        paths = saved.paths
+        validate_boundaries(repo, paths)
+        current = {state.path: state for state in snapshot(repo.root, paths)}
+        moved = [p for p in paths if current[p].digest != saved.after[p]]
+        if moved:
+            if all(current[p].digest == saved.before[p][0] for p in paths):
+                return UNDONE
+            return f"{_shown(moved)} changed since the patch was applied."
+        head = repo.head.decode("ascii", "replace").strip()
+        if saved.known and saved.head != head:
+            # a repository without commits is compared with an empty tree
+            empty = self.git.run(repo.root, "hash-object", "-t", "tree", "--stdin", data=b"")
+            base = saved.head or empty.require().stdout.decode().strip()
+            changed = self._listed(
+                repo.root, ("diff", "--name-only", "-z", "--no-renames", base, "HEAD"), paths
+            )
+            if changed:
+                return "This patch is already committed. Revert the commit in your Git program."
+        if not saved.known and head:
+            different = self._listed(
+                repo.root, ("diff", "--name-only", "-z", "--no-renames", "HEAD"), paths
+            )
+            untracked = set(paths) - self._listed(repo.root, ("ls-files", "-z"), paths)
+            if not different and not any(current[p].content is not None for p in untracked):
+                return "This patch is already committed. Revert the commit in your Git program."
+        staged = self._staged(repo, paths) - saved.staged
+        if staged:
+            return f"{_shown(sorted(staged))} is staged. Unstage it first, then undo."
+        return ""
+
+    def undo(self, backup: Path) -> Recovery:
+        """Put back the exact files from before an apply.
+
+        Only when every file still is as the apply left it and nothing was committed. All
+        files are written next to their targets first, so a full disk changes nothing."""
+        saved = read_recovery(backup)
+        with repository_lock(self.data_dir, saved.root):
+            problem = self.undo_problem(saved)
+            if problem:
+                raise (AlreadyUndone if problem == UNDONE else UndoError)(problem)
+            staged: list[tuple[Path, Path | None]] = []
+            done: list[tuple[Path, bytes | None, int]] = []
+            try:
+                for path in saved.paths:
+                    target = _safe_target(saved.root, path)
+                    content = saved.contents[path]
+                    if content is None:
+                        staged.append((target, None))
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = target.with_name(f".patch2repo-{uuid.uuid4().hex[:8]}.tmp")
+                    staged.append((target, temporary))
+                    temporary.write_bytes(content)
+                    temporary.chmod(saved.before[path][1])
+                for target, temporary in staged:
+                    kept = target.read_bytes() if target.exists() else None
+                    mode = stat.S_IMODE(target.stat().st_mode) if kept is not None else 0
+                    if temporary is None:
+                        target.unlink(missing_ok=True)
+                    else:
+                        os.replace(temporary, target)
+                    done.append((target, kept, mode))
+            except OSError as exc:
+                for target, kept, mode in reversed(done):
+                    if kept is None:
+                        target.unlink(missing_ok=True)
+                    else:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(kept)
+                        target.chmod(mode)
+                raise UndoError(
+                    f"The files could not be put back, so nothing was undone: {exc}"
+                ) from exc
+            finally:
+                for _, temporary in staged:
+                    if temporary is not None:
+                        temporary.unlink(missing_ok=True)
+            for target, _ in staged:
+                _remove_empty_folders(target.parent, saved.root)
+            left = {state.path: state.digest for state in snapshot(saved.root, saved.paths)}
+            if any(left[p] != saved.before[p][0] for p in saved.paths):
+                raise UndoError(
+                    "The files differ from the recovery copy after undoing. Check them."
+                )
+        return saved
+
+
+UNDONE = "This patch is already undone. The files are as they were before it."
+
+
+class UndoError(PatchError):
+    """An apply could not be undone."""
+
+
+class AlreadyUndone(UndoError):
+    """The files are already as they were before the apply."""
+
+
+@dataclass(frozen=True)
+class Recovery:
+    """A recovery ZIP: the patch and its files before and after the apply."""
+
+    file: Path
+    root: Path
+    name: str
+    patch: bytes
+    branch: str
+    head: str
+    staged: frozenset[str]
+    # written by 1.9 or newer, with branch and commit
+    known: bool
+    paths: tuple[str, ...]
+    before: dict[str, tuple[str | None, int]]
+    after: dict[str, str | None]
+    contents: dict[str, bytes | None]
+
+
+def _shown(paths: list[str]) -> str:
+    return paths[0] if len(paths) == 1 else f"{paths[0]} and {len(paths) - 1} more"
+
+
+def _remove_empty_folders(folder: Path, root: Path) -> None:
+    """Folders that only existed for the files of the patch, like Git does it."""
+    while folder != root and folder.is_relative_to(root):
+        try:
+            folder.rmdir()
+        except OSError:
+            return
+        folder = folder.parent
+
+
+def read_recovery(file: Path) -> Recovery:
+    try:
+        with zipfile.ZipFile(file) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            sizes = sum(info.file_size for info in archive.infolist())
+            if sizes > 2 * MAX_TOTAL_BYTES:
+                raise UndoError("This recovery copy is too large.")
+            contents, before, after = {}, {}, {}
+            for entry in manifest["files"]:
+                path = safe_path(entry["path"])
+                name = entry["backup_entry"]
+                data = archive.read(name) if name else None
+                digest = hashlib.sha256(data).hexdigest() if data is not None else None
+                if digest != entry["before_sha256"]:
+                    raise UndoError(f"The recovery copy of {path} is damaged.")
+                contents[path] = data
+                before[path] = (digest, int(entry.get("before_mode") or 0o644))
+                after[path] = entry["after_sha256"]
+            return Recovery(
+                file,
+                Path(manifest["repo"]),
+                str(manifest.get("patch", "")),
+                archive.read("reviewed.patch"),
+                str(manifest.get("branch", "")),
+                str(manifest.get("head", "")),
+                frozenset(manifest.get("staged", ())),
+                "head" in manifest,
+                tuple(contents),
+                before,
+                after,
+                contents,
+            )
+    except FileNotFoundError as exc:
+        raise UndoError("The recovery copy of this patch no longer exists.") from exc
+    except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as exc:
+        if isinstance(exc, PatchError):
+            raise
+        raise UndoError(f"The recovery copy could not be read: {exc}") from exc

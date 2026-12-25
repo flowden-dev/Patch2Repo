@@ -1,12 +1,17 @@
 # Validation
 
-This record describes local checks for version **1.8.0** on **2026-12-25**.
+This record describes local checks for version **1.9.0** on **2026-12-25**.
 It does not represent a hosted CI run or native Windows acceptance.
 
 | Check | Result |
 | --- | --- |
-| Environment | Python 3.13, Git 2.43.0, PySide6 6.8.3; Linux x86_64 |
-| Regression suite | 486 passed; 2 skipped |
+| Environment | Python 3.13 and 3.11, Git 2.43.0, PySide6 6.8.3; Linux x86_64 |
+| Regression suite | 755 passed; 2 skipped, on both Python versions |
+| Random use of the window | 18,000 random clicks and keys on patches with renames, deletions and binary files, while files and commits changed outside: no error, no hang, no damaged repository |
+| Scopes and names | Compared with Python's `ast` and with Universal Ctags on wxWidgets: scopes 99.9% and 98.9% the same, declarations 99% for locals, members, variables and types |
+| Name search in 10,146 files | Usually 0.1 to 0.4 seconds, 1.4 seconds for very common names |
+| Broken source text | 158,000 random inputs: no crash, at most 1.4 seconds |
+| Comment removal | 292 real files with added comments: code never changed, 284 files restored exactly, comments left in the other 8 |
 | Markdown stress test | 82,000 random document pairs: no crash, no lost line, no hidden change |
 | Ruff lint and formatting | Passed |
 | Source distribution and wheel | Built; fonts and icons included in the wheel |
@@ -22,7 +27,8 @@ scanning, local edits, stale reviews, unsafe paths, attributes and encodings, bi
 patches, recovery failures, draft editing, scroll synchronization, change navigation
 across files and patches, review progress, opt-in confirmation, the one-click apply,
 commit and push run, formatted Markdown and its raw text switch, the status bar during a slow and a failed push,
-patch tabs, ZIP bundles and folders,
+patch tabs, ZIP bundles and folders, undo and its refusals, the history, declarations and usages,
+review comments, comment removal, messages for an agent,
 delivery report parsing and order, commits that leave other staged work alone,
 commit plans with local edits, later edits and ignored files, hook rejections,
 pushes to a local remote, batch apply and commit across repositories, rechecks of
@@ -31,6 +37,9 @@ repository without waiting, closing during reads, commits and pushes from other 
 checks and fast-forwards with a teammate, a refused, silent and missing server, updates that stop halfway, job coordination between tabs, settings migration from Patch to Repo,
 editor detection, Git discovery, reparse point handling and old installation
 cleanup.
+
+The jump to a line in Visual Studio is tested against a stand-in for the Windows calls. The layout of
+the COM structures was compared with the MinGW-w64 headers at compile time.
 
 Windows executable, Explorer, Visual Studio, Notepad++, Git Credential Manager, DPI
 and title bar behavior still require the

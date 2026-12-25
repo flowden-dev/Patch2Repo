@@ -6,10 +6,9 @@ import dataclasses
 import logging
 import os
 import re
-import traceback
 from pathlib import Path, PurePosixPath
 
-from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -41,7 +40,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import cancel, icons
+from . import cleanup, icons
+from .codetools import CodeTools, outlines
 from .components import (
     ROLE_BRANCH,
     ROLE_INDEX,
@@ -55,6 +55,7 @@ from .components import (
     ScanStrip,
     SearchField,
     StatusBanner,
+    ToolPalette,
     file_tag,
     primary_text,
 )
@@ -73,10 +74,13 @@ from .engine import (
     Pushed,
     commit_message,
     history_mark,
+    read_recovery,
     repository_image,
     still_reviewed,
 )
+from .feedback import Subject, looks_like_error, misfit_message, problem_message
 from .formatted import FormattedView, decode_images
+from .jobs import Job
 from .markdown import compare, is_markdown, preview
 from .overview import ChangeCountDelegate, counts_html
 from .patch import Patch, PatchError
@@ -99,30 +103,6 @@ WORKING = {
     "push": "Pushing",
 }
 NEXT_LABELS = ("Next change", "Next file", "Next patch", "Back to start")
-
-
-class Job(QThread):
-    def __init__(self, work, parent):
-        super().__init__(parent)
-        self.work = work
-        self.value = None
-        self.error = None
-        self.trace = ""
-        self.token = cancel.Token()
-
-    @property
-    def abandoned(self) -> bool:
-        return self.token.cancelled
-
-    def run(self):
-        cancel.current.set(self.token)
-        try:
-            self.value = self.work()
-        except cancel.Cancelled:
-            pass
-        except Exception as exc:
-            self.error = exc
-            self.trace = traceback.format_exc()
 
 
 class PatchHighlighter(QSyntaxHighlighter):
@@ -156,6 +136,14 @@ def misfit_text(error) -> str:
             "It needs a new version. Details are in the Log tab."
         )
     return "The patch could not be checked again: " + str(error).splitlines()[0]
+
+
+def same_patch(backup: Path, patch: Patch) -> bool:
+    """Whether a recovery copy belongs to exactly this patch."""
+    try:
+        return read_recovery(backup).patch == patch.data
+    except PatchError:
+        return False
 
 
 def same_root(a, b) -> bool:
@@ -220,6 +208,11 @@ class ReviewTab(QWidget):
         self._doing = ""
         self._failed = ""
         self._switching = False
+        self._through = False
+        self._misfit = ""
+        self._history_id = 0
+        self._pending_line: tuple[int, bool, int, int] | None = None
+        self._left_shown = ""
         self._build()
         self.host.apply_view_settings(self)
         self.commit_panel.set_message(self.notes.commit if self.notes else "")
@@ -532,7 +525,14 @@ class ReviewTab(QWidget):
         self.compare_stack = QStackedWidget()
         self.compare_stack.addWidget(self.diff)
         self.compare_stack.addWidget(self._build_edit_page())
-        comparison.addWidget(self.compare_stack, 1)
+        self.tools = CodeTools(self, self.diff)
+        self.tools.remarks_changed.connect(self._remarks_changed)
+        code_row = QHBoxLayout()
+        code_row.setContentsMargins(0, 0, 0, 0)
+        code_row.setSpacing(0)
+        code_row.addWidget(self.compare_stack, 1)
+        code_row.addWidget(self._build_palette())
+        comparison.addLayout(code_row, 1)
         self.tabs.addTab(compare, icons.icon("columns"), "Compare")
 
         source_page = QWidget()
@@ -581,6 +581,42 @@ class ReviewTab(QWidget):
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([300, 1140])
         return self.splitter
+
+    def _build_palette(self):
+        keys = self.host.KEYS
+        self.palette_bar = ToolPalette()
+        add = self.palette_bar.add
+        self.declaration_button = add(
+            "declaration",
+            f"Show the declaration of a name · {keys['declaration']} or Ctrl+Click",
+            lambda: self.tools.ask("declaration"),
+        )
+        self.usages_button = add(
+            "usages",
+            f"Find usages in the repository · {keys['usages']}",
+            lambda: self.tools.ask("usages"),
+        )
+        self.palette_bar.add_gap()
+        self.remark_button = add(
+            "comment-plus", f"Comment on this line · {keys['remark']}", self.tools.ask_remark
+        )
+        self.remarks_button = add(
+            "comments", "Your comments", lambda: self.tools.show_remarks(self.remarks_button)
+        )
+        self.palette_bar.add_gap()
+        self.cleanup_button = add(
+            "comment-off",
+            f"Remove code comments the patch adds · {keys['cleanup']}",
+            self.remove_comments,
+        )
+        self.palette_bar.add_gap()
+        self.agent_button = add(
+            "agent",
+            f"Copy a problem with its code for Claude · {keys['agent']}",
+            self.copy_for_agent,
+            "signal",
+        )
+        return self.palette_bar
 
     def _build_edit_page(self):
         page = QWidget()
@@ -637,16 +673,23 @@ class ReviewTab(QWidget):
             "Copy commit message", self._copy_commit, "commit", "signal"
         )
         self.copy_commit_button.setToolTip(f"Copy the commit message · {keys['copy_commit']}")
-        bottom.addWidget(self.copy_commit_button)
-        self.backup_button = self._tool(
-            "lifebuoy",
-            "Open the recovery copies folder",
-            self.host.open_backups,
-            "dim",
-            "Recovery",
-            "",
+        self.backup_button = self._button("Recovery", self.host.open_backups, "lifebuoy")
+        self.backup_button.setToolTip("Open the recovery copies folder")
+        self.undo_button = self._button("Undo apply", self.undo_apply, "undo", "warn")
+        self.undo_button.setToolTip(f"Put back the files from before the apply · {keys['undo']}")
+        self.copy_remarks_button = self._button(
+            "Copy comments", self.tools.copy_remarks, "comments", "amber"
         )
-        bottom.addWidget(self.backup_button)
+        self.copy_remarks_button.setToolTip(
+            f"Copy your comments as one message · {keys['copy_remarks']}"
+        )
+        for button in (
+            self.copy_commit_button,
+            self.backup_button,
+            self.undo_button,
+            self.copy_remarks_button,
+        ):
+            bottom.addWidget(button)
         bottom.addStretch()
         self.ack = QCheckBox("I have reviewed the changes")
         self.ack.setObjectName("ack")
@@ -654,6 +697,11 @@ class ReviewTab(QWidget):
         self.ack.stateChanged.connect(self._ack_changed)
         bottom.addWidget(self.ack)
         bottom.addSpacing(6)
+        self.once_button = QPushButton(icons.icon("upload", "signal"), "")
+        self.once_button.setObjectName("once")
+        self.once_button.setIconSize(QSize(16, 16))
+        self.once_button.setToolTip(f"This time, apply, commit and push here · {keys['through']}")
+        self.once_button.clicked.connect(self.go_through)
         self.apply_button = QPushButton(icons.icon("bolt", "void"), " Apply patch")
         self.apply_button.setObjectName("primary")
         self.apply_button.setIconSize(QSize(16, 16))
@@ -672,9 +720,43 @@ class ReviewTab(QWidget):
         self.options_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.options_button.setMenu(self.host.options_menu)
         bottom.addWidget(self.options_button)
-        QWidget.setTabOrder(self.ack, self.apply_button)
-        QWidget.setTabOrder(self.apply_button, self.options_button)
+        bottom.addWidget(self.once_button)
+        self.finish_button = QPushButton(icons.icon("x", "text"), " Close")
+        self.finish_button.setObjectName("finish")
+        self.finish_button.setIconSize(QSize(16, 16))
+        self.finish_button.clicked.connect(lambda: self.host.finish(self))
+        bottom.addWidget(self.finish_button)
+        order = (
+            self.ack,
+            self.apply_button,
+            self.options_button,
+            self.once_button,
+            self.finish_button,
+        )
+        for first, second in zip(order, order[1:], strict=False):
+            QWidget.setTabOrder(first, second)
+        # these lose their text first when the window gets narrow
+        self._shrinking = (
+            (self.backup_button, "Recovery"),
+            (self.copy_commit_button, "Copy commit message"),
+            (self.undo_button, "Undo apply"),
+            (self.copy_remarks_button, "Copy comments"),
+            (self.finish_button, "Close"),
+        )
         return dock
+
+    def _fit_dock(self):
+        """Keep every button of the bottom bar reachable, with icons only if it has to be."""
+        layout = self.dock.layout()
+        for button, text in self._shrinking:
+            if button.text() != f" {text}":
+                button.setText(f" {text}")
+        for button, _ in self._shrinking:
+            layout.invalidate()
+            if layout.sizeHint().width() <= self.width():
+                return
+            if button.isVisibleTo(self.dock):
+                button.setText("")
 
     # state
 
@@ -731,7 +813,8 @@ class ReviewTab(QWidget):
                 state = "open"
             found.append((name.capitalize(), state))
         upstream = bool(self._plan and self._plan.upstream)
-        if found[2][1] == "open" and not upstream and not self.host.option("push_after_commit"):
+        pushes = self.host.option("push_after_commit") or self._through
+        if found[2][1] == "open" and not upstream and not pushes:
             found.pop()
         return tuple(found)
 
@@ -780,6 +863,53 @@ class ReviewTab(QWidget):
         if self._stage == "committed":
             return not self._push_failed and not self._has_unpushed()
         return self._stage == "pushed"
+
+    def can_undo(self) -> bool:
+        return bool(
+            not self.busy()
+            and self._applied
+            and self._stage == "applied"
+            and self._last_backup
+            and self.review
+        )
+
+    def can_go_through(self) -> bool:
+        """Whether applying, committing and pushing in one go is possible from here."""
+        if self._stage == "applied":
+            return self.can_commit() and not (self._plan and self._plan.problem)
+        if self._stage == "committed":
+            return self.can_push()
+        return self.ready_to_apply()
+
+    def current_change(self):
+        """The file of the patch that is on screen."""
+        if not self.patch or not 0 <= self._current < len(self.patch.files):
+            return None
+        return self.patch.files[self._current]
+
+    def index_of(self, path: str, after: bool = True) -> int:
+        """The position of a file in the patch, by its new or its old name."""
+        for i, change in enumerate(self.patch.files if self.patch else ()):
+            if path == (change.new if after else change.old):
+                return i
+        return -1
+
+    def subject(self) -> Subject:
+        """What messages about this patch call it."""
+        repo = self.review.repo if self.review else None
+        notes = self.notes
+        return Subject(
+            self.title(),
+            Path(self.target()).name if self.target() else "",
+            repo.branch.decode("utf-8", "replace").strip() if repo else "",
+            self._commit.short
+            if self._commit
+            else repo.head.decode("ascii", "replace").strip()[:7]
+            if repo
+            else "",
+            (notes.title or notes.subject) if notes else "",
+            self._stage,
+        )
 
     def has_message(self) -> bool:
         return bool(self.commit_panel.message().strip())
@@ -884,9 +1014,24 @@ class ReviewTab(QWidget):
         self.source_view.setReadOnly(
             busy or not self._draft_editable or not self._source_editing or self._applied
         )
+        self.declaration_button.setEnabled(bool(self.review) and not editing)
+        self.usages_button.setEnabled(bool(self.review) and not editing)
+        self.remark_button.setEnabled(bool(self.review) and file_ready and not editing)
+        self.remarks_button.setEnabled(bool(self.tools.remarks))
+        self.cleanup_button.setEnabled(
+            not locked and bool(self.review) and not self._applied and not self._draft_dirty
+        )
+        self.agent_button.setEnabled(not locked and has_patch and bool(self.target()))
+        self.undo_button.setVisible(
+            self._applied and self._stage == "applied" and bool(self._last_backup)
+        )
+        self.undo_button.setEnabled(self.can_undo() and not locked)
+        self._update_once(locked)
+        self._update_finish()
         self._update_review_progress()
         self._update_raw_button()
         self._update_steps()
+        self._fit_dock()
         self._show_update_button(locked)
         self.changed.emit()
 
@@ -954,6 +1099,33 @@ class ReviewTab(QWidget):
             self.apply_button.style().unpolish(self.apply_button)
             self.apply_button.style().polish(self.apply_button)
 
+    def _update_once(self, locked: bool):
+        """A second way for repositories that are normally committed in another program."""
+        shown = self.commits_elsewhere() and self._stage in ("review", "applied")
+        self.once_button.setVisible(shown)
+        if shown:
+            applied = self._stage == "applied"
+            self.once_button.setText(" Commit and push" if applied else " Apply, commit, push")
+            self.once_button.setEnabled(self.can_go_through() and not locked)
+
+    def _update_finish(self):
+        ready = self.finished() or self._settled
+        if self.finish_button.property("ready") != ready:
+            self.finish_button.setProperty("ready", ready)
+            self.finish_button.setIcon(icons.icon("x", "void" if ready else "text", None))
+            self.finish_button.style().unpolish(self.finish_button)
+            self.finish_button.style().polish(self.finish_button)
+        last = self.host.tab_count() <= 1
+        self.finish_button.setToolTip(
+            f"Close {'Patch2Repo' if last else 'this patch'} · {self.host.KEYS['finish']}"
+        )
+
+    def _remarks_changed(self):
+        count = len(self.tools.remarks)
+        self.remarks_button.set_count(count)
+        self.copy_remarks_button.setVisible(bool(count))
+        self._controls()
+
     def _update_review_progress(self):
         total = len(self.patch.files) if self.patch else 0
         done = len(self._reviewed) if self.review else 0
@@ -1000,6 +1172,8 @@ class ReviewTab(QWidget):
 
     def _start(self, request):
         message, work, success, failure, kind, root, vital = request
+        if kind == "write":
+            self.host.stop_code_tools(root)
         self._status(message, "busy")
         job = Job(work, self)
         self._job = job
@@ -1193,6 +1367,7 @@ class ReviewTab(QWidget):
             return
         self.review = None
         self._settled = False
+        self._misfit = ""
         self.ack.setChecked(False)
         self._flag_repos(False)
         patch, engine, repos = self.patch, self.engine, self.host.saved_repos()
@@ -1257,6 +1432,7 @@ class ReviewTab(QWidget):
                         else "No saved repository fits this patch. Pick the right one or add it. The Log tab has details.",
                         "warn",
                     )
+                    self._offer_agent(candidates[0].reason if candidates else "")
                 self.tabs.setCurrentIndex(TAB_LOG)
                 self._look_for_updates()
 
@@ -1331,6 +1507,7 @@ class ReviewTab(QWidget):
             return
         self.review = None
         self._settled = False
+        self._misfit = ""
         self._render_generation += 1
         self._reset_review_progress()
         self._render_cache.clear()
@@ -1357,6 +1534,7 @@ class ReviewTab(QWidget):
             self.repos.update()
             self.diff.clear("Preview unavailable. See the Patch and Log tabs.")
             self._status(str(error).splitlines()[0], "error")
+            self._offer_agent(str(error))
             self.tabs.setCurrentIndex(TAB_LOG)
             self._look_for_updates()
 
@@ -1372,17 +1550,19 @@ class ReviewTab(QWidget):
     def pick_up(self, root: Path):
         """Pick up a patch that is in the working files but was not committed yet."""
         engine, patch, name = self.engine, self.patch, root.name
+        applies = self.host.recorded_applies(root, patch)
 
         def work():
             review, plan, committed = engine.pick_up(root, patch)
+            backup = next((a for a in applies if same_patch(a[1], patch)), (0, None))
             commit, ahead = None, 0
             if committed or plan.empty:
                 commit = engine.last_commit(root, plan.branch)
                 ahead = engine.unpushed(root, plan.branch)[1] if plan.branch else 0
-            return review, plan, commit, ahead
+            return review, plan, commit, ahead, backup
 
         def done(result):
-            review, plan, commit, ahead = result
+            review, plan, commit, ahead, backup = result
             if commit and not (plan.upstream and ahead):
                 self._settled = True
                 self.diff.clear("This patch is already applied and committed.")
@@ -1394,6 +1574,7 @@ class ReviewTab(QWidget):
                 self.tabs.setCurrentIndex(TAB_LOG)
                 return
             self._accept_review(review)
+            self._history_id, self._last_backup = backup
             self._applied = True
             self._stage = "committed" if commit else "applied"
             self._plan = plan
@@ -1438,6 +1619,7 @@ class ReviewTab(QWidget):
     def _accept_review(self, review, keep_progress: bool = False):
         self.review = review
         self._needs_target = False
+        self._misfit = ""
         saved = self.host.save(lambda: self.store.remember(review.repo.root))
         # a legacy history entry may name a subfolder; bind the selector to Git's root
         with QSignalBlocker(self.repos):
@@ -1507,12 +1689,14 @@ class ReviewTab(QWidget):
                 "Click Update, then it is checked again.",
                 "warn",
             )
+            self._offer_agent(self._misfit)
         else:
             self._status(
                 f"This patch does not fit {state.name} yet, and {news}. "
                 "Pull in your Git program, then click Check.",
                 "warn",
             )
+            self._offer_agent(self._misfit)
 
     def _show_update_button(self, locked: bool):
         root = self.target()
@@ -1705,7 +1889,7 @@ class ReviewTab(QWidget):
     def checks_before_writing(self) -> bool:
         return self._doing == "check"
 
-    def revalidate(self, failure: str = "", cause: str = "the other change"):
+    def revalidate(self, failure: str = "", cause: str = "the other change", note: str = ""):
         """Check again after the repository changed. Review marks stay when every file is as
         it was reviewed or as another patch from this window left it. `failure` is why an
         apply stopped before it changed anything."""
@@ -1743,7 +1927,7 @@ class ReviewTab(QWidget):
                     )
                     return
                 self._status(
-                    f"Still fits {root.name} after {cause}. Your review marks are kept.",
+                    note or f"Still fits {root.name} after {cause}. Your review marks are kept.",
                     "ok",
                 )
                 return
@@ -1768,10 +1952,8 @@ class ReviewTab(QWidget):
             self._invalidate_review("This patch no longer fits. See Log.")
             self._show_file_header(None, "Preview could not be built")
             self._needs_target = True
-            self._status(
-                misfit_text(error),
-                "warn",
-            )
+            self._status(misfit_text(error), "warn")
+            self._offer_agent(str(error))
 
         self._run(
             f"Checking again after a change in {root.name}…",
@@ -1785,9 +1967,11 @@ class ReviewTab(QWidget):
     # patch loading
 
     def _loaded(self, patch, scan: bool = True):
+        edited = self.patch is not None
         self.patch = patch
         self.review = None
         self._settled = False
+        self._misfit = ""
         self._render_generation += 1
         self._current = -1
         self._applied = False
@@ -1854,6 +2038,7 @@ class ReviewTab(QWidget):
         self.diff.clear("A repository check is required for the real before/after preview.")
         self._show_file_header(None, "Select a repository to build the preview")
         self._refresh_repos(self.repos.currentData(), self._candidates)
+        self.tools.patch_loaded(patch, edited)
         if not scan:
             pass
         elif self.engine:
@@ -2067,8 +2252,14 @@ class ReviewTab(QWidget):
 
     def _comparison(self, before, after, path, encoding):
         """The work that renders one file, with formatted blocks for Markdown."""
+        old = before.path or path
+
+        def compared():
+            rendered = render(before, after, path, encoding)
+            return dataclasses.replace(rendered, outlines=outlines(rendered, old, path))
+
         if not is_markdown(path):
-            return lambda: render(before, after, path, encoding)
+            return compared
         loader = self._image_loader()
 
         def work():
@@ -2121,7 +2312,30 @@ class ReviewTab(QWidget):
                 self._change_visited(self.diff.change_index)
         self._show_edit_preview()
         self._update_raw_button()
+        self.tools.refresh()
         self.update_next_label()
+
+    def show_line(self, path: str, line: int, after=True, column: int = -1, length: int = 0):
+        """Show a line of any file of the patch in the comparison."""
+        index = self.index_of(path, after)
+        if index < 0 or not self.review or self._editing is not None:
+            return
+        self.tabs.setCurrentIndex(TAB_COMPARE)
+        self._pending_line = (line, after, column, length)
+        if index == self._current and self._active_render is None:
+            self._go_to_pending_line()
+            return
+        self.files.topLevelItem(index).setHidden(False)
+        self._select_file(index)
+
+    def _go_to_pending_line(self):
+        wanted, self._pending_line = self._pending_line, None
+        if wanted is None:
+            return
+        if self.diff.shows_formatted:
+            self.host.set_raw_markdown(True)
+        line, after, column, length = wanted
+        self.diff.show_line(line, after, column, length)
 
     def _cache(self, key, rendered):
         # keep a small bounded cache rather than a second full patch in memory
@@ -2135,6 +2349,8 @@ class ReviewTab(QWidget):
         if not self.diff.changes:
             self._set_reviewed(index, True)
         self._update_raw_button()
+        self.tools.refresh()
+        self._go_to_pending_line()
         self._paint_state(index)
         self._controls()
 
@@ -2307,18 +2523,33 @@ class ReviewTab(QWidget):
                 "warn",
             )
             return
+        self.open_file(path, line)
+
+    def open_file(self, path: Path, line: int):
+        """Open a file at a line. Visual Studio may take a moment, so this never waits for it."""
         preset = self.store.get("editor", "auto")
-        try:
-            editor = resolve_editor(
-                preset, self.store.get("editor_command", ""), self.store.get("editor_paths", {})
-            )
+        command = self.store.get("editor_command", "")
+        programs = self.store.get("editor_paths", {})
+        root = Path(self.target()) if self.target() else None
+
+        def work():
+            editor = resolve_editor(preset, command, programs)
+            return editor, open_in_editor(editor, path, line, root) if editor else False
+
+        def done(result):
+            editor, at_line = result
             if editor is None:
                 self._status(missing_editor_message(preset), "warn")
                 return
-            open_in_editor(editor, path, line)
-            self._status(f"Opened {path.name} in {editor.label}.")
-        except (OSError, ValueError) as exc:
-            self._status(f"The editor could not start: {exc}", "error")
+            place = f" at line {line}" if at_line and line > 1 else ""
+            self._status(f"Opened {path.name}{place} in {editor.label}.")
+
+        self.tools.run(
+            "editor",
+            work,
+            done,
+            lambda problem: self._status(f"The editor could not start: {problem}", "error"),
+        )
 
     def _reveal_file(self):
         target = self._current_file()
@@ -2572,23 +2803,69 @@ class ReviewTab(QWidget):
             self._controls()
             self._catch_up()
             return
-        engine, source, path = self.engine, self.source, change.path
+        name = PurePosixPath(change.path).name
+        self._store_contents(
+            {index: data},
+            "Rebuilding the patch with your edit and checking it…",
+            lambda target: f"Saved your edit of {name} into {target}.",
+            {change.path},
+        )
+
+    def _store_contents(self, contents: dict[int, bytes], busy: str, words, reviewed=(), undo=None):
+        """Rebuild the patch so that it produces new contents, check it and save it.
+
+        `undo` offers a way back in the status bar with this label."""
+        engine, review, old = self.engine, self.review, self.patch
         root = review.repo.root
+        wanted = {old.files[i].path: data for i, data in contents.items()}
+        earlier = {s.path: s.content for s in review.after if s.path in wanted}
+
+        def build():
+            rebuilt = engine.rebuild_files(review, contents)
+            fresh = engine.review(root, rebuilt)
+            expected = {s.path: s.content for s in review.after} | wanted
+            result = {s.path: s.content for s in fresh.after}
+            before = {s.path: s.content for s in review.before}
+            for name, content in expected.items():
+                # a file that is back to its old content is no longer part of the patch
+                if result.get(name, before.get(name)) != content:
+                    raise PatchError(
+                        "The rebuilt patch would not produce exactly your edit. Nothing was saved."
+                    )
+            return rebuilt, fresh
+
+        def after():
+            if undo:
+                self.status.offer("undo", undo, lambda: self._restore_patch(old, earlier))
+
+        self._swap_patch(build, wanted, busy, words, set(reviewed), after)
+
+    def _restore_patch(self, patch: Patch, contents: dict[str, bytes]):
+        """Take back the last change to the patch."""
+        if self.busy() or not self.review or self._applied or self._editing is not None:
+            return
+        engine, root = self.engine, self.review.repo.root
+        self._swap_patch(
+            lambda: (patch, engine.review(root, patch)),
+            contents,
+            "Restoring the patch…",
+            lambda _: "The patch is as it was before.",
+            set(),
+        )
+
+    def _swap_patch(
+        self, build, contents: dict[str, bytes], busy, words, reviewed: set, after=None
+    ):
+        source, root = self.source, self.review.repo.root
         keep = self.store.folder / "patch-edits"
-        reviewed = {self.patch.files[i].path for i in self._reviewed} | {path}
+        shown = self.current_change().path if self.current_change() else ""
+        reviewed |= {self.patch.files[i].path for i in self._reviewed}
 
         def work():
-            rebuilt = engine.rebuild(review, index, data)
-            fresh = engine.review(root, rebuilt)
-            result = {s.path: s.content for s in fresh.after}
-            earlier = {s.path: s.content for s in review.after}
-            if result.get(path) != data or any(
-                content != earlier.get(name) for name, content in result.items() if name != path
-            ):
-                raise PatchError(
-                    "The rebuilt patch would not produce exactly your edit. Nothing was saved."
-                )
-            target = save_patch(source, rebuilt.data, {path: data}, keep)
+            rebuilt, fresh = build()
+            target = None
+            if source.file is not None or source.archive is not None:
+                target = save_patch(source, rebuilt.data, contents, keep)
             return rebuilt, fresh, target
 
         def done(result):
@@ -2598,29 +2875,154 @@ class ReviewTab(QWidget):
             self.compare_stack.setCurrentIndex(0)
             self._loaded(rebuilt, scan=False)
             self._accept_review(fresh)
+            self.tools.follow_edit(fresh)
             for i, item in enumerate(rebuilt.files):
                 if item.path in reviewed:
                     self._set_reviewed(i, True)
-            row = next((i for i, item in enumerate(rebuilt.files) if item.path == path), 0)
+            row = next((i for i, item in enumerate(rebuilt.files) if item.path == shown), 0)
             self._select_file(row)
-            self.diagnostics.appendPlainText(f"Saved an edit of {path} into {target}")
+            where = target.name if target else "this window only. Save copy keeps it"
+            self.diagnostics.appendPlainText(f"Saved a change of the patch into {target or where}")
             self._status(
-                f"Saved your edit of {PurePosixPath(path).name} into {target.name}."
+                words(where)
                 + ("" if self.ack.isChecked() else " Confirm the review again before applying."),
                 "ok",
             )
-
-        def failed(error):
-            self._status(str(error).splitlines()[0], "error")
+            if after:
+                after()
 
         self._run(
-            "Rebuilding the patch with your edit and checking it…",
+            busy,
             work,
             done,
-            failed,
+            lambda error: self._status(str(error).splitlines()[0], "error"),
             kind="read",
             root=root,
             vital=True,
+        )
+
+    # comments the patch adds to the code
+
+    def remove_comments(self):
+        if self.busy() or not self.review or self._applied or self._draft_dirty:
+            return
+        if self._editing is not None:
+            return
+        review = self.review
+
+        def found(items):
+            if not items:
+                self._status("This patch adds no comments that can be removed.")
+                return
+            self._status("Choose the comments to remove.")
+            # the dialog must not hold up jobs of other tabs that wait for this one
+            QTimer.singleShot(0, lambda: self._choose_comments(review, items))
+
+        self._run(
+            "Looking for new comments…",
+            lambda: cleanup.find(review),
+            found,
+            kind="read",
+            root=review.repo.root,
+        )
+
+    def _choose_comments(self, review, items):
+        if self.busy() or self.review is not review:
+            return
+        from .dialogs import CleanupDialog
+
+        dialog = CleanupDialog(self, items, self._current)
+        accepted = dialog.exec() == CleanupDialog.DialogCode.Accepted
+        chosen = dialog.chosen()
+        dialog.deleteLater()
+        if accepted and chosen and self.review is review and not self.busy():
+            self._strip_comments(items, chosen)
+        else:
+            self._status("No comment was removed.")
+
+    def _strip_comments(self, items, chosen):
+        review = self.review
+
+        def cleaned(result):
+            contents, kept = result
+            if not contents:
+                self._status("These comments could not be removed without changing code.", "warn")
+                return
+            count = sum(len(comments) for comments in chosen.values()) - kept
+            noun = "comment" if count == 1 else "comments"
+            left = f" {kept} had to stay, because removing them would change code." if kept else ""
+            self._store_contents(
+                contents,
+                "Rebuilding the patch without the comments…",
+                lambda target: f"Removed {count} {noun} from {target}.{left}",
+                undo="Put them back",
+            )
+
+        self._run(
+            "Removing the comments and comparing the code…",
+            lambda: cleanup.cleaned(review, chosen, items),
+            cleaned,
+            kind="read",
+            root=review.repo.root,
+        )
+
+    # messages for the author of the patch
+
+    def _offer_agent(self, problem: str):
+        """A patch that does not fit needs a new version, so offer the message for it."""
+        self._misfit = problem or "The patch does not fit."
+        if self.target():
+            self.status.offer(
+                "agent",
+                "Copy for Claude",
+                self.copy_for_agent,
+                "Copy the error and the code it concerns as one message · "
+                + self.host.KEYS["agent"],
+            )
+
+    def copy_for_agent(self):
+        """One message with a problem and the code it concerns, ready to paste."""
+        if self.busy() or not self.patch or not self.engine or self._editing is not None:
+            return
+        if not self.target():
+            self._status("Pick the repository this patch is for first.", "warn")
+            return
+        root, engine, patch, subject = Path(self.target()), self.engine, self.patch, self.subject()
+        if not self.review and not self._applied:
+            if not self._misfit:
+                self._status("Click Check first.", "warn")
+                return
+            problem = self._misfit
+            self._collect(
+                lambda: (misfit_message(engine, root, patch, subject, problem), -1), problem
+            )
+            return
+        from .dialogs import ProblemDialog
+
+        copied = QApplication.clipboard().text()
+        dialog = ProblemDialog(self, self.title(), copied if looks_like_error(copied) else "")
+        accepted = dialog.exec() == ProblemDialog.DialogCode.Accepted
+        text = dialog.text()
+        dialog.deleteLater()
+        if accepted and text:
+            self._collect(lambda: problem_message(engine, root, patch, subject, text))
+
+    def _collect(self, work, misfit: str = ""):
+        def done(result):
+            message, places = result
+            QApplication.clipboard().setText(message)
+            code = f" with the code at {places} places" if places > 1 else ""
+            code = " with the code at 1 place" if places == 1 else code
+            self._status(f"Copied a message{code}. Paste it into your chat.", "ok")
+            if misfit:
+                self._misfit = misfit
+
+        self._run(
+            "Collecting the error and the code for the message…",
+            work,
+            done,
+            kind="read",
+            root=self.target(),
         )
 
     # apply, commit, push
@@ -2646,6 +3048,70 @@ class ReviewTab(QWidget):
             self.commit()
         elif self.can_push():
             self.push()
+
+    def go_through(self):
+        """Apply, commit and push this one patch here, whatever the settings say."""
+        if self.busy() or self._editing is not None or not self.can_go_through():
+            return False
+        if self._stage != "committed" and not self.has_message():
+            self.tabs.setCurrentIndex(TAB_COMMIT)
+            self.commit_panel.editor.setFocus()
+            self._status("Write a commit message first, then click again.", "warn")
+            return False
+        self._through = True
+        if self._stage == "review":
+            started = self.apply(chain=True)
+        elif self._stage == "applied":
+            started = self.commit()
+        else:
+            started = self.push()
+        if not started and not self.busy():
+            self._through = False
+            self._controls()
+        return bool(started)
+
+    def undo_apply(self):
+        """Put back the files from before the apply, if nothing changed since."""
+        if not self.can_undo():
+            return
+        engine, backup, review = self.engine, self._last_backup, self.review
+        root = review.repo.root
+
+        def done(saved):
+            self._applied, self._stage = False, "review"
+            self._plan = self._commit = self._last_backup = None
+            self._held, self._history, self._left_shown = "", None, ""
+            self.host.forget_states(root, saved.paths)
+            self.host.update_history(self._history_id, undone=1)
+            self._history_id = 0
+            self.commit_panel.show_problem("")
+            self.commit_panel.show_result("")
+            self._show_commit_files()
+            self.diagnostics.appendPlainText(f"\nUndone from {backup}")
+            self.repository_written.emit(str(root))
+            count = len(saved.paths)
+            files = "1 file is" if count == 1 else f"{count} files are"
+            self.revalidate(note=f"Undone. {files} back to what they were before the patch.")
+
+        def failed(error):
+            self._status(str(error).splitlines()[0], "warn")
+
+        self._run(
+            f"Undoing the apply in {root.name}…",
+            lambda: engine.undo(backup),
+            done,
+            failed,
+            kind="write",
+            root=root,
+        )
+
+    def show_left_to_do(self):
+        """Open the to-do list by itself, once everything else is done."""
+        if self._left_shown == self._stage or not self.notes:
+            return
+        self._left_shown = self._stage
+        self.notes_view.show_left_to_do(self.notes)
+        self.tabs.setCurrentIndex(TAB_NOTES)
 
     def apply(self, chain: bool | None = None):
         if self._editing is not None:
@@ -2696,6 +3162,7 @@ class ReviewTab(QWidget):
             self._applied = True
             self._stage = "applied"
             self._plan = plan
+            self._history_id = host.record_apply(self, review, applied.backup)
             self._show_commit_files(plan)
             if plan:
                 self.commit_panel.set_target(self._target_name(), plan.branch, plan.upstream)
@@ -2765,6 +3232,7 @@ class ReviewTab(QWidget):
         if not self.notes or not self.notes.required:
             return message
         first = next(item.text for item in self.notes.todo if item.level == "required")
+        first = first.replace("`", "")
         more = self.notes.required - 1
         end = "" if message.rstrip().endswith((".", "!", "?")) else "."
         return f"{message.rstrip()}{end} To do: {first}" + (
@@ -2848,8 +3316,14 @@ class ReviewTab(QWidget):
             note = "" if result.clean else " A commit hook changed some files afterwards, see Log."
             self.commit_panel.show_result(f"Committed {result.short} on {result.branch}.")
             self.commit_panel.show_problem("")
+            self.host.update_history(self._history_id, commit_id=result.oid, subject=result.subject)
             chained_push = self.host.option("push_after_commit") and not self._held
-            message = f"Committed {result.short} on {result.branch}: {result.subject}{note}"
+            if self._through and not self._held:
+                chained_push = bool(upstream)
+                if not upstream:
+                    note += " The branch is not on a server yet, so it was not pushed."
+            subject = result.subject.rstrip(".") + "." if note else result.subject
+            message = f"Committed {result.short} on {result.branch}: {subject}{note}"
             if self._held:
                 message = (
                     f"{message.rstrip('.')}. Not pushed, because {self._held}. "
@@ -2944,8 +3418,14 @@ class ReviewTab(QWidget):
         elif progress.left and self._stage == "applied":
             files = "1 file is" if progress.left == 1 else f"{progress.left} files are"
             self._status(f"Partly committed. {files} still uncommitted. Click Commit for the rest.")
+            self.host.update_history(
+                self._history_id,
+                commit_id=progress.commit.oid,
+                subject=progress.commit.subject,
+            )
         if self._stage == "committed" and progress.upstream and not progress.ahead:
             self._stage, self._push_failed = "pushed", False
+            self.host.update_history(self._history_id, pushed=1)
         if (self._stage, self._ahead) != before and self._stage != "applied":
             commit = self._commit
             self.commit_panel.show_result(f"Committed {commit.short} on {commit.branch}.")
@@ -2984,6 +3464,7 @@ class ReviewTab(QWidget):
             self._push_failed = False
             self._ahead = 0
             self._stage = "pushed"
+            self.host.update_history(self._history_id, pushed=1)
             self.diagnostics.appendPlainText(f"\n{result.output}")
             self.commit_panel.show_result(
                 f"Committed {self._commit.short} on {result.branch} and pushed to {result.upstream}."
@@ -3016,6 +3497,7 @@ class ReviewTab(QWidget):
 
     def _chain_end(self, success: bool):
         self._chain = False
+        self._through = False
         self._doing = ""
         self.apply_button.setMinimumWidth(0)
         wrote, self._wrote = self._wrote, ""
@@ -3035,6 +3517,7 @@ class ReviewTab(QWidget):
             else Qt.ToolButtonStyle.ToolButtonIconOnly
         )
         self._update_steps()
+        self._fit_dock()
 
     def eventFilter(self, watched, event):
         if watched is self.files.viewport() and event.type() == QEvent.Type.MouseButtonPress:

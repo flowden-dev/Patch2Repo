@@ -62,10 +62,56 @@ Other tools above the comparison:
 - **Raw text** (<kbd>Alt</kbd>+<kbd>M</kbd>) appears for [Markdown files](#markdown-files).
 - The pilcrow button (<kbd>Alt</kbd>+<kbd>W</kbd>) shows spaces and tabs, useful for Python indentation.
 - The encoding menu changes how text is displayed. File and patch bytes are never converted.
-- **Open in editor** (<kbd>Ctrl</kbd>+<kbd>E</kbd>) opens the file at the current line. Before Apply that is the current file; afterwards it is the patched file.
+- **Open in editor** (<kbd>Ctrl</kbd>+<kbd>E</kbd>) opens the file at the current line. Before Apply that is the current file; afterwards it is the patched file. A Visual Studio that is already running is used, preferably the one that has the repository open.
 - **Show in Explorer** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>) selects the file in Explorer.
 
 Binary files and files beyond the display limits show their size and SHA-256 hash instead of text. The **Patch** tab shows the raw patch, and **Log** shows Git's output and the scan results.
+
+## Understand the code
+
+The icons to the right of the code belong to the names and lines you are reading. The bar above each pane shows the class and function you are in.
+
+| What you want | How |
+| --- | --- |
+| Declaration and comment of a name | Hover it |
+| The declaration with the code around it | <kbd>Ctrl</kbd>+click, <kbd>F12</kbd> or right-click and **Show declaration** |
+| Every place that uses the name | <kbd>Shift</kbd>+<kbd>F12</kbd> or right-click and **Find usages** |
+
+![Usages of a function, opened below the name in the comparison](images/usages.png)
+
+The window opens beside the name and keeps your place in the review. All of it shows the repository as it is after the patch. The list has these marks:
+
+| Mark | Meaning |
+| --- | --- |
+| Green check | The patch adds or changes this line |
+| Amber ring | The patch does not change this line. Check whether it should |
+| Cyan braces | A declaration. They are amber when the patch changes another declaration of the name, such as the function but not its header |
+
+Click **… not changed** to see only the amber ones. The arrow keys move through the list. <kbd>Enter</kbd> shows the place in the comparison if its file is part of the patch, otherwise in your editor. <kbd>Ctrl</kbd>+click works inside the window too, <kbd>Backspace</kbd> goes back and <kbd>Esc</kbd> closes it.
+
+This works for C, C++, C#, Java, JavaScript, TypeScript, Go, Rust, Python, AutoIt, assembler, SQL and shell or CMake scripts. Patch2Repo reads the code itself and does not compile it, so it needs no project setup. The price is that it can pick the wrong one of several functions with the same name, and it cannot see names that a macro builds. Names from a library are not found unless the library is in the repository. Files Git ignores are left out. For very common names the search stops early and says so.
+
+## Review comments
+
+Click beside a line number, or press <kbd>Ctrl</kbd>+<kbd>M</kbd>, to write a comment. Select several lines first to comment on all of them. <kbd>Ctrl</kbd>+<kbd>Enter</kbd> or a click somewhere else saves it, <kbd>Esc</kbd> drops it. Lines with a comment have a mark that opens it again.
+
+![Writing a comment on a line](images/comments.png)
+
+**Copy comments** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>) puts all of them on the clipboard as one message. It names the patch, the repository and the commit, and quotes each line, so the author of the patch does not have to look anything up. The speech bubbles in the palette list your comments and jump to them.
+
+Comments are saved for this exact patch and come back when you open it again. They stay on your computer until you paste them somewhere.
+
+## Remove comments the patch adds
+
+The crossed-out bubble in the palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd>) lists the code comments that the patch adds. Choose **This file** or **Whole patch**, untick the ones you want to keep, and click **Remove**.
+
+![The list of new comments with a check box for each](images/cleanup.png)
+
+- Comments that were there before stay, also when the patch moves or rewords them.
+- Comments that tools read stay as well, for example `noqa`, `NOLINT`, `#region` or a license line. Python docstrings are not comments and are never listed.
+- After the removal, the code before and after is compared. A comment that cannot go without changing code stays, and the status bar says so.
+
+The result is saved into the patch like an [edit of your own](#edit-the-result). **Put them back** in the status bar takes it back.
 
 ## Markdown files
 
@@ -92,7 +138,7 @@ If the patch comes with a `__README.html` delivery report that names it, the **N
 
 code-patcher writes this report for you. If you want to create reports with your own tool, its [field list](https://github.com/flowden-dev/skills/blob/main/skills/code-patcher/SKILL.md#fields) describes the format.
 
-Required to-do items put a count on the tab. The first one is repeated in the status bar after Apply, the commit and the push.
+Required to-do items put a count on the tab. The first one is repeated in the status bar after Apply, the commit and the push. When nothing else is left to do, the **Notes** tab opens by itself with the list at the top.
 
 **Copy commit message** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>) puts the message on the clipboard. After a verified apply it is copied automatically; you can turn that off in **Settings → Commit**.
 
@@ -119,6 +165,18 @@ In the **Patch** tab choose **Edit draft** to fix a patch before applying it. Ed
 Apply changes working files only. New files stay untracked until you commit, nothing is staged, and unrelated local work is kept. When a check fails there is no force option: get a patch made for your current files, or resolve the difference in your editor first.
 
 When another open patch targets the same repository, it is checked again after each apply and after each commit. If its files are unchanged, its review marks and confirmation stay. If the other patch touched the same files, the preview is rebuilt and needs a new review.
+
+### Undo an apply
+
+**Undo apply** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>) puts back the files from before, byte for byte, and brings the review back. It is offered until the patch is committed. If one of the files was changed, staged or committed since, or the repository is on another branch, nothing happens and the status bar says why. You can also undo from the [history](#history), after the patch was closed.
+
+### When a patch does not fit or does not build
+
+**Copy for Claude** appears in the status bar when a patch does not fit. It copies one message with Git's error, the part of the patch that fails, and your current code at that place. Paste it into the chat with the author of the patch.
+
+For a failed build or another problem, copy the output first, then click the stars in the palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>). Output that looks like an error is filled in for you, otherwise describe the problem. The message contains the code around every place in the repository that the output names, and what the patch changes there.
+
+Paths outside the repository are shortened, so your user name does not end up in the message. Read it before you send it if your code is private.
 
 ## Updates from the server
 
@@ -165,6 +223,8 @@ The bar at the bottom of the window says what happened last: green for an action
 
 Once you click Apply, the right side of the bar lists **Apply**, **Commit** and **Push** with a check for every finished step. Push is left out when the branch has no upstream and **Push after commit** is off. The list is hidden in narrow windows.
 
+**Close** at the end of the bar above (<kbd>Ctrl</kbd>+<kbd>Q</kbd>) closes the patch, and the window when it was the last one. It turns green when the patch is done.
+
 You can close a tab or the window at any time while Patch2Repo only reads files or checks repositories. During an apply, a commit, a push or while an edit is saved into the patch, closing has to wait. After the last step, the bar tells you when you can close the window. Git's credential helper handles sign-in; Git Credential Manager may show its sign-in window the first time.
 
 The menu next to the main button has four switches, also in **Settings → Commit**. All are off at first:
@@ -176,7 +236,9 @@ The menu next to the main button has four switches, also in **Settings → Commi
 | Push after commit | Pushes right after each commit. Needs Commit after apply, so the two switches change together |
 | Close when done | Closes the patch's tab once it is committed and pushed. Without an upstream branch, the commit is enough. The window closes when no patches are left |
 
-The menu also has **Only apply in …** for the repository of the open patch. Use it for repositories you commit and push in another program. The commit and push switches do not apply there, and **Commit all** leaves them out. **Settings → Repositories** shows the same choice for all saved repositories. You can still commit such a patch from the **Commit** tab.
+The menu also has **Only apply in …** for the repository of the open patch. Use it for repositories you commit and push in another program. The commit and push switches do not apply there, and **Commit all** leaves them out. **Settings → Repositories** shows the same choice for all saved repositories.
+
+When a change is too small to look at in Visual Studio, click **Apply, commit, push** beside the main button, or press <kbd>Alt</kbd>+<kbd>Enter</kbd>. This patch is then committed and pushed here, with the message from the **Commit** tab and all the usual checks. If you applied it already, the button reads **Commit and push**. The setting stays as it is. The shortcut works in every repository, whatever the switches say.
 
 Errors, refused commits, failed pushes and patches without a commit always keep the tab open. So does a required to-do item from the report. When a bundle has several patches, only its last open tab stays for the reminder.
 
@@ -190,6 +252,14 @@ With two or more tabs open, **Apply all**, **Commit all** and **Push all** appea
 
 **Push all** pushes every committed patch, no matter which program made the commit. If one push fails, the others still run, and the tab with the failed push stays open. The same shortcut does this when nothing is left to commit.
 
+## History
+
+**History** (<kbd>Ctrl</kbd>+<kbd>H</kbd>) lists every applied patch with its date, repository and commit. The search finds words in the title, the repository, the commit and the names of the changed files.
+
+![The history with a search field and buttons for the selected patch](images/history.png)
+
+**Open patch** opens a patch again, even if you deleted the file. **Undo** puts the files back under the same conditions as **Undo apply**. When you committed a patch in another program, its commit is looked up when you open the window. The history is filled once with the recovery copies of earlier versions and keeps the last 5,000 patches.
+
 ## Recovery copies
 
 Before every write the app saves a ZIP in `%LOCALAPPDATA%\Patch2Repo\backups`. **Recovery** in the bottom bar opens the folder.
@@ -197,10 +267,10 @@ Before every write the app saves a ZIP in `%LOCALAPPDATA%\Patch2Repo\backups`. *
 | Entry | Content |
 | --- | --- |
 | `reviewed.patch` | The exact bytes that were checked and applied |
-| `manifest.json` | Repository path, before and after hashes and modes for each file |
+| `manifest.json` | Repository path, branch and commit, before and after hashes and modes for each file |
 | `before/000000.bin`, … | Original bytes of each existing affected file |
 
-A `before_sha256` of `null` means the file did not exist; an `after_sha256` of `null` means the patch deletes it. To recover by hand, save any edits made since, compare the current files with the manifest's after hashes, and copy the needed originals back. There is no automatic restore, because it could overwrite newer work. ZIPs stay until you delete them and may contain private source.
+A `before_sha256` of `null` means the file did not exist; an `after_sha256` of `null` means the patch deletes it. **Undo apply** and the history use these copies as long as nothing changed since. After that, recover by hand: save any edits made since, compare the current files with the manifest's after hashes, and copy the needed originals back. Patch2Repo does not do this for you, because it could overwrite newer work. ZIPs stay until you delete them and may contain private source.
 
 ## Keyboard shortcuts
 
@@ -212,7 +282,7 @@ A `before_sha256` of `null` means the file did not exist; an `after_sha256` of `
 
 **Settings** (<kbd>Ctrl</kbd>+<kbd>,</kbd>) has four pages.
 
-**General** covers the Git executable, the code font and size, and the editor used by **Open in editor**. Git is found automatically in the Git for Windows folders, on `PATH`, and in Visual Studio or GitHub Desktop. For the editor, **Auto** picks Visual Studio Code, Visual Studio, Notepad++ or Notepad, in that order. Editors are found through their install folders, the Windows registry and `PATH`. When an editor sits somewhere unusual, choose its program file with **Browse**; that path wins over detection. A custom command can use `{file}` and `{line}`, for example `"C:\Tools\editor.exe" --line {line} "{file}"`. Batch files are not accepted as editors.
+**General** covers the Git executable, the code font and size, and the editor used by **Open in editor**. Git is found automatically in the Git for Windows folders, on `PATH`, and in Visual Studio or GitHub Desktop. For the editor, **Auto** picks Visual Studio Code, Visual Studio, Notepad++ or Notepad, in that order. Editors are found through their install folders, the Windows registry and `PATH`. When an editor sits somewhere unusual, choose its program file with **Browse**; that path wins over detection. A custom command can use `{file}` and `{line}`, for example `"C:\Tools\editor.exe" --line {line} "{file}"`. For Cursor, Windsurf, VSCodium, Sublime Text, Zed, JetBrains IDEs, Notepad3 and EmEditor, the program alone is enough. Batch files are not accepted as editors.
 
 **Commit** holds the switches described above and whether the message is copied after Apply.
 

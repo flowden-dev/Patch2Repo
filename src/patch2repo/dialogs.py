@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6 import __version__ as pyside_version
 from PySide6.QtCore import QSignalBlocker, QSize, Qt, QUrl, qVersion
-from PySide6.QtGui import QDesktopServices, QFont
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -22,9 +22,11 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QTabWidget,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -32,7 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__, icons
-from .components import app_pixmap, icon_label, linked_options, rule
+from .components import app_pixmap, file_tag, fit_chip, icon_label, linked_options, mono, rule
 from .desktop import DETECTED, LABELS, PRESETS, resolve_editor
 from .integration import KIND_LABELS, KINDS
 from .storage import path_key
@@ -608,6 +610,207 @@ class UpdateDialog(QDialog):
         return self.stop.isVisibleTo(self) and self.stop.isChecked()
 
 
+def _chip(icon_name: str, text: str) -> QToolButton:
+    chip = QToolButton()
+    chip.setObjectName("chip")
+    chip.setCheckable(True)
+    chip.setAutoExclusive(True)
+    chip.setIcon(icons.icon(icon_name))
+    chip.setIconSize(QSize(14, 14))
+    chip.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    chip.setText(f" {text}")
+    chip.setCursor(Qt.CursorShape.PointingHandCursor)
+    return chip
+
+
+class CleanupDialog(QDialog):
+    """The comments a patch adds, all ticked, to take them out of one file or the whole patch.
+
+    `found` holds the files with new comments, `current` the index of the file on screen."""
+
+    def __init__(self, window, found: list, current: int):
+        super().__init__(window)
+        self.found, self._current = found, current
+        self.setWindowTitle("Remove new comments")
+        rows = sum(len(item.comments) + 1 for item in found)
+        self.resize(760, max(260, min(560, 170 + 28 * rows)))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        head.addWidget(icon_label("comment-off", "signal", 22))
+        title = QLabel("New comments")
+        title.setObjectName("bigTitle")
+        head.addWidget(title)
+        head.addSpacing(6)
+        total = sum(len(item.comments) for item in found)
+        here = next((item for item in found if item.index == current), None)
+        self.file_chip = _chip("file", f"This file  {len(here.comments) if here else 0}")
+        self.patch_chip = _chip("patch", f"Whole patch  {total}")
+        self.file_chip.setEnabled(here is not None)
+        for chip in (self.file_chip, self.patch_chip):
+            fit_chip(chip)
+            chip.setVisible(len(found) > 1 or here is None)
+            chip.clicked.connect(self._scope)
+            head.addWidget(chip)
+        head.addStretch()
+        self.all_button = QToolButton()
+        self.all_button.setObjectName("ghost")
+        self.all_button.setIcon(icons.icon("check"))
+        self.all_button.setToolTip("Tick or untick everything")
+        self.all_button.setAccessibleName("Tick or untick everything")
+        self.all_button.clicked.connect(self._toggle_all)
+        head.addWidget(self.all_button)
+        layout.addLayout(head)
+        self.tree = QTreeWidget()
+        self.tree.setObjectName("repoChoices")
+        self.tree.setHeaderHidden(True)
+        self.tree.setIndentation(18)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        for item in found:
+            folder, _, name = item.path.rpartition("/")
+            row = QTreeWidgetItem([f"{name}  ·  {folder}" if folder else name])
+            row.setData(0, Qt.ItemDataRole.UserRole, item.index)
+            row.setFont(0, mono(9, True))
+            row.setToolTip(0, item.path)
+            _, color = file_tag(item.path)
+            row.setIcon(0, icons.icon("file-code", color))
+            row.setFlags(row.flags() | Qt.ItemFlag.ItemIsAutoTristate)
+            row.setSizeHint(0, QSize(0, 28))
+            for comment in item.comments:
+                text = " ".join(comment.text.split())
+                child = QTreeWidgetItem([f"{comment.line:>5}   {text}"])
+                child.setData(0, Qt.ItemDataRole.UserRole, comment)
+                child.setFont(0, mono(9))
+                child.setForeground(0, QColor(C.DIM))
+                child.setToolTip(0, comment.text)
+                child.setCheckState(0, Qt.CheckState.Checked)
+                row.addChild(child)
+            self.tree.addTopLevelItem(row)
+        self.tree.expandAll()
+        self.tree.itemChanged.connect(self._count)
+        layout.addWidget(self.tree, 1)
+        bottom = QHBoxLayout()
+        bottom.addStretch()
+        self.remove = QPushButton(icons.icon("comment-off", "signal"), "")
+        self.remove.setObjectName("batch")
+        self.remove.clicked.connect(self.accept)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        bottom.addWidget(self.remove)
+        bottom.addWidget(cancel)
+        layout.addLayout(bottom)
+        (self.file_chip if here is not None else self.patch_chip).setChecked(True)
+        self._scope()
+        self.remove.setDefault(True)
+        self.remove.setFocus()
+
+    def _rows(self):
+        return [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+
+    def _scope(self):
+        whole = self.patch_chip.isChecked()
+        for row in self._rows():
+            index = row.data(0, Qt.ItemDataRole.UserRole)
+            row.setHidden(not whole and index != self._current)
+        self._count()
+
+    def chosen(self) -> dict[int, tuple]:
+        """The ticked comments by file, in the visible files only."""
+        result = {}
+        for row in self._rows():
+            if row.isHidden():
+                continue
+            ticked = tuple(
+                row.child(i).data(0, Qt.ItemDataRole.UserRole)
+                for i in range(row.childCount())
+                if row.child(i).checkState(0) == Qt.CheckState.Checked
+            )
+            if ticked:
+                result[row.data(0, Qt.ItemDataRole.UserRole)] = ticked
+        return result
+
+    def _count(self, *_):
+        count = sum(len(comments) for comments in self.chosen().values())
+        noun = "comment" if count == 1 else "comments"
+        self.remove.setText(f" Remove {count} {noun}")
+        self.remove.setEnabled(count > 0)
+
+    def _toggle_all(self):
+        rows = [row for row in self._rows() if not row.isHidden()]
+        full = all(row.checkState(0) == Qt.CheckState.Checked for row in rows)
+        state = Qt.CheckState.Unchecked if full else Qt.CheckState.Checked
+        for row in rows:
+            for i in range(row.childCount()):
+                row.child(i).setCheckState(0, state)
+
+
+class ProblemDialog(QDialog):
+    """Asks what went wrong, to put it into a message for an agent."""
+
+    def __init__(self, window, name: str, text: str = ""):
+        super().__init__(window)
+        self.setWindowTitle("Message for Claude")
+        self.resize(720, 400)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        head.addWidget(icon_label("agent", "signal", 22))
+        title = QLabel("What went wrong?")
+        title.setObjectName("bigTitle")
+        head.addWidget(title)
+        head.addStretch()
+        target = QLabel(name)
+        target.setObjectName("hoverPlace")
+        target.setTextFormat(Qt.TextFormat.PlainText)
+        head.addWidget(target)
+        layout.addLayout(head)
+        self.editor = QPlainTextEdit(text)
+        self.editor.setObjectName("commitEditor")
+        self.editor.setPlaceholderText(
+            "Paste the build output or the error, or describe the problem.\n\n"
+            "The code it names and the changes of the patch are added for you."
+        )
+        self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.editor.textChanged.connect(self._changed)
+        layout.addWidget(self.editor, 1)
+        bottom = QHBoxLayout()
+        self.clear = QPushButton(icons.icon("x"), " Clear")
+        self.clear.setObjectName("ghost")
+        self.clear.clicked.connect(self.editor.clear)
+        bottom.addWidget(self.clear)
+        bottom.addStretch()
+        self.copy = QPushButton(icons.icon("copy", "signal"), " Copy message")
+        self.copy.setObjectName("batch")
+        self.copy.setToolTip("Copy the message with the code · Ctrl+Enter")
+        self.copy.clicked.connect(self.accept)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        bottom.addWidget(self.copy)
+        bottom.addWidget(cancel)
+        layout.addLayout(bottom)
+        for keys in ("Ctrl+Return", "Ctrl+Enter"):
+            QShortcut(QKeySequence(keys), self, self._accept)
+        self._changed()
+        (self.copy if text else self.editor).setFocus()
+
+    def _changed(self):
+        filled = bool(self.text())
+        self.copy.setEnabled(filled)
+        self.clear.setVisible(filled)
+
+    def _accept(self):
+        if self.copy.isEnabled():
+            self.accept()
+
+    def text(self) -> str:
+        return self.editor.toPlainText().strip()
+
+
 class AboutDialog(QDialog):
     def __init__(self, window):
         super().__init__(window)
@@ -684,7 +887,7 @@ class ShortcutsDialog(QDialog):
     """The three steps of every patch on top, everything else in aligned rows below."""
 
     ROW_HEIGHT = 32
-    CARD_WIDTH = 385
+    CARD_WIDTH = 366
 
     def __init__(self, parent, steps, columns):
         super().__init__(parent)

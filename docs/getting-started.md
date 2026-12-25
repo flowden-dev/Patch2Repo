@@ -39,8 +39,11 @@ If you would rather check the commit before it leaves your computer, leave **Pus
 If you commit and push some repositories in Visual Studio or another Git program, tell Patch2Repo once. Tick them in **Settings → Repositories**, or open the menu next to the main button and choose **Only apply in …** while a patch for that repository is open.
 
 - In these repositories the main button reads **Apply patch** and only changes the files. The commit message is copied, and **Copy commit message** copies it again.
+- For a small change you don't want to open Visual Studio for, click **Apply, commit, push** beside it or press <kbd>Alt</kbd>+<kbd>Enter</kbd>. This patch then goes all the way with its commit message. The setting does not change.
 - All other repositories follow the switches above. One ZIP can contain both kinds, and **Apply all** treats each one correctly.
 - Leave the window open while you commit. Patch2Repo notices your commit and push, and with **Close when done** on, the tab closes by itself.
+
+![The bottom bar with Apply patch, Apply, commit, push and Close](images/once.png)
 
 If you committed but did not push yet, you can also click **Push** in Patch2Repo, or **Push all** for several repositories.
 
@@ -82,7 +85,9 @@ The bar at the bottom of the window shows what is running and which step comes n
 
 ![A push is running: the main button and the bar at the bottom show it](images/push.png)
 
-With **Close when done** on, the patch closes after the push. It stays open if something went wrong or if its report has a required to-do, such as a database script to run.
+With **Close when done** on, the patch closes after the push. It stays open if something went wrong or if its report has a required to-do, such as a database script to run. The to-do list then opens by itself. Read it and click **Close** right beside the main button, or press <kbd>Ctrl</kbd>+<kbd>Q</kbd>.
+
+![After the last step the to-do list is in front and the Close button is green](images/todo.png)
 
 A patch with a single change counts as reviewed as soon as it is shown, so the main button is ready right away.
 
@@ -102,6 +107,14 @@ Markdown opens formatted, with the changes marked. Click **Raw text** above the 
 
 ![A README shown formatted, before and after the patch](images/markdown.png)
 
+### Understand the code
+
+Hover a name to see where it is declared and what its comment says. <kbd>Ctrl</kbd>+click opens the declaration in a small window, and <kbd>Shift</kbd>+<kbd>F12</kbd> lists every place that uses the name. An amber ring means the patch does not change that place, which is how you spot a forgotten caller. <kbd>Esc</kbd> closes the window.
+
+### Send comments back
+
+Click beside a line number, write what you think and press <kbd>Ctrl</kbd>+<kbd>Enter</kbd>. When you are through, click **Copy comments** and paste the message into your chat.
+
 ### Change something first
 
 Click **Edit** above the file, correct the result on screen and click **Save to patch**. Your version is written into the patch file. In a Markdown file, the formatted result appears next to the text while you type. Without automatic confirmation, tick the review box again before you apply.
@@ -112,6 +125,9 @@ Click **Edit** above the file, correct the result on screen and click **Save to 
 | --- | --- |
 | The main button is gray | Review the remaining files, or tick the review box |
 | No repository fits | Add the right one, or apply the earlier patch first if the parts build on each other |
+| The patch does not fit your code any more | Click **Copy for Claude** in the bar at the bottom and paste the message into your chat |
+| It does not build after the apply | Copy the build output, click the stars to the right of the code and then **Copy message** |
+| You want the files back | Click **Undo apply**. It works until you change, stage or commit one of them |
 | Several repositories fit | Pick one in the list or click its green square |
 | It says the repository has an update | Click **Update and apply**, or **Apply only** if you want to stay on your version |
 | It says the repository could not be checked | You are offline or the sign-in failed. Try again, or click **Apply anyway** |
@@ -124,7 +140,7 @@ Click **Edit** above the file, correct the result on screen and click **Save to 
 
 ## Shortcuts worth learning
 
-These four cover a whole patch. Hover any button to see its shortcut, or press <kbd>F1</kbd> for the full list.
+These five cover a whole patch. Hover any button to see its shortcut, or press <kbd>F1</kbd> for the full list.
 
 | Shortcut | Same as |
 | --- | --- |
@@ -132,5 +148,6 @@ These four cover a whole patch. Hover any button to see its shortcut, or press <
 | <kbd>Alt</kbd>+<kbd>R</kbd> | The review box |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | The main button |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | **Apply all**, then **Commit all** |
+| <kbd>Ctrl</kbd>+<kbd>Q</kbd> | **Close** |
 
 The [user guide](user-guide.md) describes everything else.

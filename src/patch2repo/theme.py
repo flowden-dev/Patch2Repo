@@ -192,9 +192,9 @@ QSpinBox::up-button, QSpinBox::down-button {{ width: 16px; border: 0; background
 
 QTreeWidget, QListWidget {{ background: {C.PANEL}; border: 1px solid {C.LINE}; border-radius: 4px; outline: 0; }}
 QTreeWidget#files {{ border: 0; border-radius: 0; }}
-QTreeWidget::item, QListWidget::item {{ padding: 4px; }}
-QTreeWidget::item:selected, QListWidget::item:selected {{ background: {C.HOVER}; color: {C.TEXT}; }}
-QTreeWidget::item:hover, QListWidget::item:hover {{ background: {C.RAISED}; }}
+QTreeWidget::item, QListWidget::item {{ border: 0; padding: 4px; }}
+QTreeWidget::item:selected, QListWidget::item:selected {{ border: 0; padding: 4px; background: {C.HOVER}; color: {C.TEXT}; }}
+QTreeWidget::item:hover, QListWidget::item:hover {{ border: 0; padding: 4px; background: {C.RAISED}; }}
 QHeaderView::section {{ background: {C.PANEL}; color: {C.DIM}; border: 0; padding: 6px; }}
 
 QPlainTextEdit, QTextEdit {{ background: {C.CODE}; color: {C.TEXT}; border: 0; selection-background-color: #1d4b5c; }}
@@ -260,6 +260,38 @@ QToolTip {{ background: {C.RAISED}; color: {C.TEXT}; border: 1px solid {C.LINE_S
 
 QScrollArea {{ border: 0; background: transparent; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
+QFrame#popup {{ background: {C.PANEL}; border: 1px solid {C.SIGNAL_LINE}; border-radius: 8px; }}
+QFrame#popup QLabel {{ background: transparent; }}
+QWidget#popupHead {{ background: {C.RAISED}; border-top-left-radius: 7px; border-top-right-radius: 7px; border-bottom: 1px solid {C.LINE}; }}
+QWidget#popupFoot {{ background: {C.PANEL}; border-bottom-left-radius: 7px; border-bottom-right-radius: 7px; border-top: 1px solid {C.LINE}; }}
+QLabel#popupTitle {{ font-family: {m}; font-size: 10pt; color: {C.TEXT}; }}
+QLabel#hoverDoc {{ color: {C.DIM}; }}
+QLabel#hoverPlace {{ font-family: {m}; font-size: 8.5pt; color: {C.DIM}; }}
+QListWidget#places {{ border: 0; border-radius: 0; border-right: 1px solid {C.LINE}; background: {C.PANEL}; }}
+QListWidget#places::item {{ padding: 0; }}
+QToolButton#chip, QToolButton#chipWarn {{ font-family: {m}; font-size: 8.5pt; color: {C.DIM}; background: transparent; border: 1px solid {C.LINE_STRONG}; border-radius: 11px; padding: 1px 9px 1px 7px; min-height: 18px; }}
+QToolButton#chip:hover, QToolButton#chipWarn:hover {{ color: {C.TEXT}; background: {C.HOVER}; }}
+QToolButton#chip:checked {{ color: {C.SIGNAL}; background: {C.SIGNAL_SOFT}; border-color: {C.SIGNAL_LINE}; }}
+QToolButton#chipWarn {{ color: {C.AMBER}; }}
+QToolButton#chipWarn:checked {{ background: {C.AMBER_SOFT}; border-color: #6a4c18; }}
+QFrame#remarkRow {{ background: transparent; border: 0; border-bottom: 1px solid {C.LINE}; }}
+QFrame#remarkRow:hover {{ background: {C.RAISED}; }}
+QWidget#palette {{ background: {C.PANEL}; border-left: 1px solid {C.LINE}; }}
+QToolButton#tool {{ background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 0; }}
+QToolButton#tool:hover {{ background: {C.HOVER}; border-color: {C.LINE_STRONG}; }}
+QToolButton#tool:pressed {{ background: {C.SIGNAL_SOFT}; }}
+QToolButton#tool:disabled {{ background: transparent; border-color: transparent; }}
+QPushButton#once {{ color: {C.SIGNAL}; border-color: {C.SIGNAL_LINE}; background: {C.SIGNAL_SOFT}; font-family: {m}; font-weight: 700; padding: 8px 14px; }}
+QPushButton#once:hover {{ background: #133746; }}
+QPushButton#once:disabled {{ color: {C.FAINT}; background: {C.PANEL}; border-color: {C.LINE}; }}
+QPushButton#finish {{ padding: 8px 14px; }}
+QPushButton#finish[ready="true"] {{ color: {C.VOID}; background: {C.ADDED}; border-color: #8df0c4; font-weight: 600; }}
+QPushButton#finish[ready="true"]:hover {{ background: #63e8b1; }}
+QToolButton#statusAction {{ color: {C.TEXT}; background: {C.RAISED}; border: 1px solid {C.LINE_STRONG}; padding: 0 5px 0 7px; min-height: 17px; max-height: 17px; }}
+QToolButton#statusAction:hover {{ background: {C.HOVER}; border-color: {C.SIGNAL_LINE}; }}
+QFrame#todoCard {{ background: {C.AMBER_SOFT}; border: 1px solid #8a6420; border-radius: 6px; }}
+QFrame#todoCard QLabel {{ background: transparent; }}
+
 QFrame#card {{ background: {C.PANEL}; border: 1px solid {C.LINE}; border-radius: 6px; }}
 QFrame#card QLabel {{ background: transparent; }}
 QFrame#card QWidget#shortcutRow {{ background: transparent; }}

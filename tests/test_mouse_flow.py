@@ -206,7 +206,7 @@ def test_shortcut_rows_line_up(qtbot, tmp_path, repo, patch, styled):
     dialog.show()
     QApplication.processEvents()
     cards = dialog.findChildren(QFrame, "card")
-    assert len(cards) == 4
+    assert len(cards) == 6
     assert len({card.width() for card in cards}) == 1
     for card in cards:
         rows = card.findChildren(QWidget, "shortcutRow")

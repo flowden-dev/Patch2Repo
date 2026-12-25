@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+## 1.9.0 (2026-12-25)
+
+### Added
+
+- **Apply, commit, push** next to the main button for repositories set to **Only apply**. It takes this one patch all the way with the commit message that came with it, and the setting stays as it is. The shortcut <kbd>Alt</kbd>+<kbd>Enter</kbd> does the same in every repository
+- **Close** at the end of the bottom bar, or <kbd>Ctrl</kbd>+<kbd>Q</kbd>. It closes the patch, and the window with the last one. It turns green when a patch is done
+- When everything is done and the report still has something for you to do, the **Notes** tab opens by itself with that list at the top
+- A tool palette to the right of the code
+- Hover a name to see its declaration and comment, taken from the patched version. <kbd>Ctrl</kbd>+click, <kbd>F12</kbd> or a right-click opens the declaration in a small window that <kbd>Esc</kbd> closes
+- **Find usages** (<kbd>Shift</kbd>+<kbd>F12</kbd>) lists where a name is used in the repository. An amber ring marks the places the patch does not change, and one click shows only those
+- The class and function you are in, above each side of the comparison
+- Review comments: click beside a line number and write. **Copy comments** puts all of them into one message. They are still there when you open the patch again
+- **Remove code comments the patch adds**, for one file or the whole patch, with a list to choose from. Comments that were there before stay, and so do those that compilers and linters read
+- **Undo apply** puts back the files from before, as long as nothing was changed, staged or committed since
+- **Copy for Claude** when a patch does not fit: one message with the error, the part that fails and your current code. For a failed build, copy the output first and click the stars in the palette
+- **History** (<kbd>Ctrl</kbd>+<kbd>H</kbd>) lists applied patches with date, repository and commit. Search it, open a patch again or undo an apply. It starts with the recovery copies of earlier versions
+
+### Changed
+
+- **Open in editor** goes to the current line in a Visual Studio that is already running. It uses the window that has the repository open
+- Cursor, Sublime Text, Zed, JetBrains IDEs and a few others open at the current line when the custom command only names the program
+- The keyboard shortcuts window has three columns with the new shortcuts
+- The buttons at the bottom lose their text before they run out of space
+
+### Safety
+
+- Undo writes only after it has compared every file with the result of the apply. If one file cannot be written, all of them keep the applied version
+- Looking up names only reads, and it stops before anything writes to the repository
+- Removing comments compares the code before and after. If anything else would change, the comment stays
+
 ## 1.8.0 (2026-12-25)
 
 ### Added

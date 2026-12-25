@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import re
 from bisect import bisect_left, bisect_right
 from functools import partial
 
-from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
+    QCursor,
     QFont,
+    QFontMetrics,
     QPainter,
     QSyntaxHighlighter,
     QTextCharFormat,
@@ -19,6 +22,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QTextEdit,
@@ -26,10 +30,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .diff import Line, Rendered
+from . import icons
+from .diff import Line, Rendered, character_index, utf16_length
 from .formatted import FormattedView
 from .overview import OVERVIEW_WIDTH, ChangeOverview, OverviewData
+from .symbols import Scope, chain
 from .theme import MONO_FAMILY, C
+
+_WORD = re.compile(r"\$?\w+")
+SCOPE_ICONS = {
+    "namespace": "braces",
+    "class": "class",
+    "enum": "enum",
+    "function": "function",
+}
 
 
 class Highlighter(QSyntaxHighlighter):
@@ -66,12 +80,24 @@ class Gutter(QWidget):
     def paintEvent(self, event):
         self.editor.paint_gutter(event)
 
+    def mouseMoveEvent(self, event):
+        self.editor.gutter_moved(event.position().toPoint())
+
+    def leaveEvent(self, event):
+        self.editor.gutter_moved(None)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.editor.gutter_pressed(event.position().toPoint())
+
 
 class CodeEditor(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.lines: tuple[Line, ...] = ()
         self.active = (-1, -1)
+        self._backgrounds: list[QTextEdit.ExtraSelection] = []
+        self._words: list[QTextEdit.ExtraSelection] = []
         self.code_family = MONO_FAMILY
         self.setReadOnly(True)
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
@@ -153,8 +179,39 @@ class CodeEditor(QPlainTextEdit):
                     painter.drawText(
                         0, top, width - 10, height, Qt.AlignmentFlag.AlignRight, str(line.number)
                     )
+                self.paint_mark(painter, row, top, height)
             top += height
             block = block.next()
+
+    def paint_mark(self, painter, row: int, top: int, height: int):
+        """Room for a sign left of the line number."""
+
+    def gutter_moved(self, point):
+        pass
+
+    def gutter_pressed(self, point):
+        pass
+
+    def word_mark(self, row: int, column: int, length: int, color: str, underline=False):
+        """An extra selection for some characters of a line."""
+        block = self.document().findBlockByNumber(row)
+        selection = QTextEdit.ExtraSelection()
+        selection.cursor = QTextCursor(block)
+        begin = block.position() + min(column, max(0, block.length() - 1))
+        end = block.position() + min(column + length, max(0, block.length() - 1))
+        selection.cursor.setPosition(begin)
+        selection.cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        if underline:
+            selection.format.setForeground(QColor(color))
+            selection.format.setFontUnderline(True)
+        else:
+            selection.format.setBackground(QColor(color))
+        return selection
+
+    def show_words(self, words: list):
+        if words or self._words:
+            self._words = words
+            self.setExtraSelections([*self._backgrounds, *words])
 
     def set_active(self, start: int, end: int):
         if (start, end) != self.active:
@@ -192,6 +249,7 @@ class CodeEditor(QPlainTextEdit):
                         QColor(C.ADDED_STRONG if line.kind == "added" else C.REMOVED_STRONG)
                     )
                     selections.append(selection)
+            self._backgrounds, self._words = selections, []
             self.setExtraSelections(selections)
             self.highlighter.rehighlight()
             self.update_gutter_width()
@@ -215,9 +273,310 @@ class CodeEditor(QPlainTextEdit):
         return None
 
 
+class CompareEditor(CodeEditor):
+    """One side of the comparison: names react to the mouse, lines take comments."""
+
+    pointed = Signal(int, int)
+    asked = Signal(str, int, int)
+    menu_wanted = Signal(int, int, QPoint)
+    remark_wanted = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.remarks: dict[int, str] = {}
+        self._gutter_row = -1
+        self._link: tuple[int, int, int] | None = None
+        self.has_names = False
+        self.takes_remarks = False
+        self.viewport().setMouseTracking(True)
+        self.gutter.setMouseTracking(True)
+
+    def set_lines(self, lines):
+        self._link = None
+        self._gutter_row = -1
+        self.remarks = {}
+        super().set_lines(lines)
+
+    # places
+
+    def place_at(self, point) -> tuple[int, int] | None:
+        """(row, column) of the character under a point, or None beside the text."""
+        cursor = self.cursorForPosition(point)
+        block = cursor.block()
+        area = self.blockBoundingGeometry(block).translated(self.contentOffset())
+        if not area.top() <= point.y() <= area.bottom():
+            return None
+        end = QTextCursor(block)
+        end.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+        if point.x() > self.cursorRect(end).right() + 2 or not block.length() > 1:
+            return None
+        return block.blockNumber(), cursor.positionInBlock()
+
+    def word(self, row: int, column: int) -> tuple[int, int] | None:
+        """Start and length of the name at a place, counted like Qt does."""
+        text = self.document().findBlockByNumber(row).text()
+        index = character_index(text, column)
+        for match in _WORD.finditer(text):
+            if match.start() <= index <= match.end():
+                if match[0].lstrip("$")[:1].isdigit():
+                    return None
+                return utf16_length(text[: match.start()]), utf16_length(match[0])
+        return None
+
+    def word_area(self, row: int, column: int) -> QRect:
+        """The name at a place in screen coordinates."""
+        start, length = self.word(row, column) or (column, 1)
+        block = self.document().findBlockByNumber(row)
+        cursor = QTextCursor(block)
+        cursor.setPosition(block.position() + min(start, block.length() - 1))
+        first = self.cursorRect(cursor)
+        cursor.setPosition(block.position() + min(start + length, block.length() - 1))
+        last = self.cursorRect(cursor)
+        area = QRect(first.topLeft(), last.bottomRight()).normalized()
+        return QRect(self.viewport().mapToGlobal(area.topLeft()), area.size())
+
+    def current_place(self) -> tuple[int, int]:
+        """The name to act on for a shortcut: under the mouse, otherwise at the cursor."""
+        point = self.viewport().mapFromGlobal(QCursor.pos())
+        if self.viewport().rect().contains(point) and self.viewport().underMouse():
+            place = self.place_at(point)
+            if place and self.word(*place):
+                return place
+        cursor = self.textCursor()
+        cursor.setPosition(cursor.selectionStart())
+        return cursor.blockNumber(), cursor.positionInBlock()
+
+    def visible_rows(self) -> tuple[int, int]:
+        first = self.firstVisibleBlock().blockNumber()
+        height = max(1, round(self.blockBoundingRect(self.firstVisibleBlock()).height()))
+        return first, first + self.viewport().height() // height
+
+    # mouse
+
+    def _set_link(self, place):
+        found = None
+        if place and self.has_names:
+            word = self.word(*place)
+            if word:
+                found = (place[0], *word)
+        if found == self._link:
+            return
+        self._link = found
+        self.show_words([self.word_mark(*found, C.SIGNAL, underline=True)] if found else [])
+        self.viewport().setCursor(
+            Qt.CursorShape.PointingHandCursor if found else Qt.CursorShape.IBeamCursor
+        )
+
+    def mouseMoveEvent(self, event):
+        place = self.place_at(event.position().toPoint())
+        control = event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        self._set_link(place if control and not event.buttons() else None)
+        if event.buttons():
+            self.pointed.emit(-1, -1)
+        else:
+            self.pointed.emit(*(place or (-1, -1)))
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self._set_link(None)
+        self.pointed.emit(-1, -1)
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        self.pointed.emit(-1, -1)
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and event.modifiers() == Qt.KeyboardModifier.ControlModifier
+            and self.has_names
+        ):
+            place = self.place_at(event.position().toPoint())
+            if place and self.word(*place):
+                self._set_link(None)
+                self.asked.emit("declaration", *place)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def wheelEvent(self, event):
+        self.pointed.emit(-1, -1)
+        super().wheelEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Control:
+            point = self.viewport().mapFromGlobal(QCursor.pos())
+            if self.viewport().rect().contains(point):
+                self._set_link(self.place_at(point))
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        if event.key() == Qt.Key.Key_Control:
+            self._set_link(None)
+        super().keyReleaseEvent(event)
+
+    def contextMenuEvent(self, event):
+        self.pointed.emit(-1, -1)
+        self._set_link(None)
+        cursor = self.cursorForPosition(event.pos())
+        if not self.textCursor().hasSelection():
+            self.setTextCursor(cursor)
+        place = self.place_at(event.pos()) or (cursor.blockNumber(), -1)
+        self.menu_wanted.emit(*place, event.globalPos())
+
+    # comments
+
+    def _gutter_line(self, point) -> int:
+        if point is None or not self.takes_remarks:
+            return -1
+        row = self.cursorForPosition(QPoint(0, point.y())).blockNumber()
+        block = self.document().findBlockByNumber(row)
+        area = self.blockBoundingGeometry(block).translated(self.contentOffset())
+        if not area.top() <= point.y() <= area.bottom():
+            return -1
+        return row if row < len(self.lines) and self.lines[row].number is not None else -1
+
+    def gutter_moved(self, point):
+        row = self._gutter_line(point)
+        if row == self._gutter_row:
+            return
+        self._gutter_row = row
+        self.gutter.setCursor(
+            Qt.CursorShape.PointingHandCursor if row >= 0 else Qt.CursorShape.ArrowCursor
+        )
+        self.gutter.setToolTip(
+            self.remarks.get(row) or ("Comment on this line" if row >= 0 else "")
+        )
+        self.gutter.update()
+
+    def gutter_pressed(self, point):
+        row = self._gutter_line(point)
+        if row >= 0:
+            self.remark_wanted.emit(row)
+
+    def set_remarks(self, remarks: dict[int, str]):
+        if remarks != self.remarks:
+            self.remarks = remarks
+            self.gutter.update()
+
+    def paint_mark(self, painter, row, top, height):
+        name, tone = "", ""
+        if row in self.remarks:
+            name, tone = "comment", "amber"
+        elif row == self._gutter_row:
+            name, tone = "comment-plus", "signal"
+        if name:
+            size = min(14, height)
+            painter.fillRect(3, top, 18, height, QColor(C.GUTTER))
+            painter.drawPixmap(
+                5,
+                top + (height - size) // 2,
+                icons.pixmap(name, tone, size, self.devicePixelRatioF()),
+            )
+
+
+class ScopeBar(QWidget):
+    """The class and function around the code on screen. A click goes to its first line."""
+
+    picked = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.scopes: tuple[Scope, ...] = ()
+        self._areas: list[tuple[QRect, Scope]] = []
+        self._hover = -1
+        self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(22)
+        self.setAccessibleName("Function on screen")
+
+    def set_scopes(self, scopes):
+        scopes = tuple(scopes)
+        if scopes == self.scopes:
+            return
+        self.scopes = scopes
+        self._hover = -1
+        self.setAccessibleDescription(" › ".join(s.label for s in scopes))
+        self.update()
+
+    def _font(self) -> QFont:
+        font = QFont(MONO_FAMILY)
+        font.setStyleHint(QFont.StyleHint.Monospace)
+        font.setPointSizeF(8.5)
+        return font
+
+    def _layout(self) -> list[tuple[QRect, Scope, str]]:
+        """Parts from the right end of the bar, the innermost first, as many as fit."""
+        metrics = QFontMetrics(self._font())
+        right, parts = self.width(), []
+        for scope in reversed(self.scopes):
+            gap = 16 if parts else 0
+            room = right - gap - 20
+            if room < 60:
+                break
+            text = scope.label if scope is self.scopes[-1] else scope.short
+            shown = metrics.elidedText(text, Qt.TextElideMode.ElideRight, room)
+            width = metrics.horizontalAdvance(shown) + 20
+            parts.append((QRect(right - gap - width, 0, width, self.height()), scope, shown))
+            right -= gap + width
+        return parts[::-1]
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setFont(self._font())
+        parts = self._layout()
+        self._areas = [(area, scope) for area, scope, _ in parts]
+        for i, (area, scope, text) in enumerate(parts):
+            hovered = i == self._hover
+            tone = "signal" if scope.kind == "function" else "dim"
+            pixmap = icons.pixmap(
+                SCOPE_ICONS.get(scope.kind, "braces"), tone, 14, self.devicePixelRatioF()
+            )
+            painter.drawPixmap(area.left(), (self.height() - 14) // 2, pixmap)
+            painter.setPen(QColor(C.TEXT if hovered or i == len(parts) - 1 else C.DIM))
+            painter.drawText(
+                area.adjusted(19, 0, 4, 0),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                text,
+            )
+            if i:
+                painter.setPen(QColor(C.FAINT))
+                painter.drawText(
+                    QRect(area.left() - 13, 0, 10, self.height()),
+                    Qt.AlignmentFlag.AlignCenter,
+                    "›",
+                )
+
+    def _at(self, point) -> int:
+        return next((i for i, (area, _) in enumerate(self._areas) if area.contains(point)), -1)
+
+    def mouseMoveEvent(self, event):
+        index = self._at(event.position().toPoint())
+        if index != self._hover:
+            self._hover = index
+            self.setCursor(
+                Qt.CursorShape.PointingHandCursor if index >= 0 else Qt.CursorShape.ArrowCursor
+            )
+            scope = self._areas[index][1] if index >= 0 else None
+            self.setToolTip(f"{scope.label}\nLine {scope.line}" if scope else "")
+            self.update()
+
+    def leaveEvent(self, event):
+        self._hover = -1
+        self.update()
+
+    def mousePressEvent(self, event):
+        index = self._at(event.position().toPoint())
+        if index >= 0 and event.button() == Qt.MouseButton.LeftButton:
+            self.picked.emit(self._areas[index][1].line)
+
+
 class DiffView(QWidget):
     visited = Signal(int)
     moved = Signal()
+    # side, row and column of a name
+    pointed = Signal(bool, int, int)
+    asked = Signal(str, bool, int, int)
+    menu_wanted = Signal(bool, int, int, QPoint)
+    remark_wanted = Signal(bool, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -241,15 +600,16 @@ class DiffView(QWidget):
         layout.addWidget(self.summary)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setHandleWidth(1)
-        self.left, self.right = CodeEditor(), CodeEditor()
+        self.left, self.right = CompareEditor(), CompareEditor()
+        self.scope_bars = (ScopeBar(), ScopeBar())
         self._search_editor = self.right
         self.left.installEventFilter(self)
         self.right.installEventFilter(self)
         self.left.setAccessibleName("Current file")
         self.right.setAccessibleName("File after applying patch")
-        for editor, label, color in (
-            (self.left, self.old_label, C.REMOVED),
-            (self.right, self.new_label, C.ADDED),
+        for editor, label, color, bar in (
+            (self.left, self.old_label, C.REMOVED, self.scope_bars[0]),
+            (self.right, self.new_label, C.ADDED, self.scope_bars[1]),
         ):
             pane = QWidget()
             column = QVBoxLayout(pane)
@@ -265,10 +625,19 @@ class DiffView(QWidget):
             swatch.setFixedSize(8, 8)
             swatch.setStyleSheet(f"background: {color}; border-radius: 2px;")
             row.addWidget(swatch)
-            row.addWidget(label, 1)
+            row.addWidget(label)
+            row.addSpacing(8)
+            row.addWidget(bar, 1)
             column.addWidget(header)
             column.addWidget(editor, 1)
             splitter.addWidget(pane)
+            after = editor is self.right
+            bar.picked.connect(partial(self.show_line, after=after, mark=False))
+            editor.pointed.connect(partial(self.pointed.emit, after))
+            editor.asked.connect(lambda what, r, c, a=after: self.asked.emit(what, a, r, c))
+            editor.menu_wanted.connect(partial(self.menu_wanted.emit, after))
+            editor.remark_wanted.connect(partial(self.remark_wanted.emit, after))
+            editor.verticalScrollBar().valueChanged.connect(self._scrolled)
             editor.overview.setAccessibleName(f"{editor.accessibleName()} change overview")
             editor.overview.row_requested.connect(partial(self._overview_jump, editor))
         splitter.setSizes([600, 600])
@@ -298,6 +667,10 @@ class DiffView(QWidget):
         self.note.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.note)
         self._syncing = False
+        self._scope_timer = QTimer(self)
+        self._scope_timer.setSingleShot(True)
+        self._scope_timer.setInterval(15)
+        self._scope_timer.timeout.connect(self._update_scopes)
         for a, b in ((self.left, self.right), (self.right, self.left)):
             a.verticalScrollBar().valueChanged.connect(partial(self._sync, b.verticalScrollBar()))
             a.horizontalScrollBar().valueChanged.connect(
@@ -438,7 +811,75 @@ class DiffView(QWidget):
         """The source line the reader is looking at."""
         if self.shows_formatted:
             return self.formatted.line_number(after)
-        return (self.right if after else self.left).current_line_number() or 1
+        return self.number_near(self.focus_row(), after)
+
+    def number_near(self, row: int, after: bool) -> int:
+        """The line number at a row, or the closest one below or above a gap."""
+        lines = (self.right if after else self.left).lines
+        for index in (*range(row, len(lines)), *range(min(row, len(lines)) - 1, -1, -1)):
+            if lines[index].number is not None:
+                return lines[index].number
+        return 1
+
+    def focus_row(self) -> int:
+        """The row of the cursor while it is on screen, otherwise a row near the top."""
+        editor = self._search_editor
+        row = editor.textCursor().blockNumber()
+        first, last = editor.visible_rows()
+        return row if first <= row <= last else first + (last - first) // 4
+
+    def source_place(self, after: bool, row: int, column: int) -> tuple[bool, int, int] | None:
+        """(side, line, character) of a place. Unchanged lines count as the new side."""
+        if self.rendered.limited:
+            return None
+        lines = (self.right if after else self.left).lines
+        if not 0 <= row < len(lines) or lines[row].number is None:
+            return None
+        if not after and lines[row].kind == "equal" and row < len(self.right.lines):
+            after, lines = True, self.right.lines
+            if lines[row].number is None:
+                return None
+        return after, lines[row].number, character_index(lines[row].text, max(0, column))
+
+    def show_line(
+        self, line: int, after: bool = True, column: int = -1, length: int = 0, mark=True
+    ):
+        """Go to a source line, and point out some characters in it."""
+        editor = self.right if after else self.left
+        row = next((i for i, item in enumerate(editor.lines) if item.number == line), None)
+        if row is None:
+            return False
+        self._overview_jump(editor, row)
+        for side in self.editors():
+            side.show_words([])
+        if mark and column >= 0 and length:
+            text = editor.lines[row].text
+            begin = utf16_length(text[:column])
+            size = utf16_length(text[column : column + length])
+            editor.show_words([editor.word_mark(row, begin, size, C.SIGNAL_LINE)])
+        editor.setFocus()
+        return True
+
+    def _scrolled(self, *_):
+        self.pointed.emit(True, -1, -1)
+        if not self._scope_timer.isActive():
+            self._scope_timer.start()
+
+    def _update_scopes(self):
+        """Name the function of the current change, or of the code on screen."""
+        for editor, bar, scopes in zip(
+            self.editors(), self.scope_bars, self.rendered.outlines, strict=True
+        ):
+            if not scopes or self.shows_formatted:
+                bar.set_scopes(())
+                continue
+            first, last = editor.visible_rows()
+            start, end = editor.active
+            row = start if first <= start < last else first + (last - first) // 4
+            # a removed or added block has no line on the other side
+            numbers = [item.number for item in editor.lines[row : max(end, row + 1)] if item.number]
+            line = numbers[0] if numbers else self.number_near(row, editor is self.right)
+            bar.set_scopes(chain(scopes, line))
 
     def editors(self):
         return (self.left, self.right)
@@ -499,6 +940,8 @@ class DiffView(QWidget):
         else:
             self._show_form()
         self.note.setVisible(not empty)
+        for editor in self.editors():
+            editor.takes_remarks = not rendered.limited
         self.change_index = -1
         changes = self.changes
         if changes:
@@ -527,6 +970,7 @@ class DiffView(QWidget):
         start, end = self.blocks[index] if visible else (-1, -1)
         for editor in self.editors():
             editor.set_active(start, end)
+        self._scope_timer.start()
         if self.change_index >= 0:
             self.visited.emit(self.change_index)
         self.moved.emit()
@@ -608,7 +1052,7 @@ class DiffView(QWidget):
                 return True
         return False
 
-    def focused_editor(self) -> CodeEditor:
+    def focused_editor(self) -> CompareEditor:
         return self._search_editor
 
 

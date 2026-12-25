@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 APP_ID = "Patch2Repo.Desktop"
 
@@ -295,8 +295,26 @@ def split_command(template: str) -> list[str]:
 
 ARGUMENTS = {
     "vscode": ("--goto", "{file}:{line}"),
-    "visualstudio": ("/edit", "{file}"),
+    # the command only works while Visual Studio is not running yet, see visualstudio.py
+    "visualstudio": ("/edit", "{file}", "/command", "Edit.GoTo {line}"),
     "notepadpp": ("-n{line}", "{file}"),
+}
+# how other editors take a line number, for a custom command that is just a program
+KNOWN_PROGRAMS = {
+    **dict.fromkeys(
+        ("code", "code - insiders", "codium", "vscodium", "cursor", "windsurf"), ARGUMENTS["vscode"]
+    ),
+    **dict.fromkeys(("sublime_text", "subl", "zed"), ("{file}:{line}",)),
+    **dict.fromkeys(
+        ("rider64", "clion64", "pycharm64", "idea64", "webstorm64", "phpstorm64", "studio64"),
+        ("--line", "{line}", "{file}"),
+    ),
+    **dict.fromkeys(("notepad2", "notepad3", "notepad4"), ("/g", "{line}", "{file}")),
+    "emeditor": ("/l", "{line}", "{file}"),
+    "gvim": ("+{line}", "{file}"),
+    "kate": ("-l", "{line}", "{file}"),
+    "notepad++": ARGUMENTS["notepadpp"],
+    "devenv": ARGUMENTS["visualstudio"],
 }
 
 
@@ -311,7 +329,10 @@ def resolve_editor(preset: str, custom: str = "", paths: dict | None = None) -> 
         program = Path(parts[0])
         if program.suffix.lower() in (".bat", ".cmd"):
             raise ValueError("Use an .exe for the editor command, not a batch file.")
-        if "{file}" not in custom:
+        if len(parts) == 1:
+            name = PureWindowsPath(parts[0]).name.casefold().removesuffix(".exe")
+            parts.extend(KNOWN_PROGRAMS.get(name, ("{file}",)))
+        elif "{file}" not in custom:
             parts.append("{file}")
         return Editor("custom", "Custom command", parts[0], tuple(parts[1:]))
     chosen = paths if isinstance(paths, dict) else {}
@@ -334,7 +355,15 @@ def missing_editor_message(preset: str) -> str:
     return "No editor was found. Choose one in Settings."
 
 
-def open_in_editor(editor: Editor, file: Path, line: int = 1) -> None:
+def open_in_editor(editor: Editor, file: Path, line: int = 1, root: Path | None = None) -> bool:
+    """Open a file and tell whether the editor was asked to go to the line."""
+    program = PureWindowsPath(editor.executable).name.casefold()
+    if program.removesuffix(".exe") == "devenv":
+        from .visualstudio import open_at
+
+        reached = open_at(file, line, root)
+        if reached:
+            return reached == "line"
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     subprocess.Popen(
         editor.command(file, line),
@@ -344,3 +373,4 @@ def open_in_editor(editor: Editor, file: Path, line: int = 1) -> None:
         creationflags=flags,
         close_fds=True,
     )
+    return any("{line}" in part for part in editor.arguments)

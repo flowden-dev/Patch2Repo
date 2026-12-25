@@ -109,7 +109,9 @@ Before announcing a Windows release, check on Windows 10 x64:
     once signed out; push a branch without upstream and confirm the message
 
 Linux engine/UI checks do not prove Explorer, PowerShell shortcut creation,
-Windows file locking, Windows filesystem semantics or DPI behavior.
+Windows file locking, Windows filesystem semantics or DPI behavior. The tests for
+`visualstudio.py` use a stand-in for the Windows calls and do not prove that a real
+Visual Studio jumps to the line.
 
 ### Scrolling and rapid application acceptance
 
@@ -157,6 +159,25 @@ Toggle Close when done, restart and confirm it is remembered. The tab must close
 only after the push, or after the commit on a branch without an upstream. An applied patch
 without a commit and a failed check, apply, commit or push must remain visible. The window closes only
 when the last tab closes this way.
+
+### Code tools, undo and Visual Studio
+
+Open a repository's solution in Visual Studio 2022 and a second, unrelated solution in another
+instance. In Patch2Repo, go to a change far down in a file and press Ctrl+E. The file must open at
+that line in the first instance, and its window must come to the front. Repeat with a dialog
+open in Visual Studio, with no instance running, and with a file that is already open. If Visual Studio
+runs as administrator and Patch2Repo does not, the file still opens, but the line may be lost.
+
+At 100%, 150% and 200% scaling and on a second screen, hover names near all edges of the window
+and open declarations and usages with Ctrl+click, the right mouse button, F12 and Shift+F12. The popup must stay inside the
+window and never cover the name. Esc must close it and return to the same place.
+
+Apply a patch, then click Undo apply with one of its files open in Visual Studio. Repeat with the
+file locked by another program: nothing may change. Undo from the history after closing the patch.
+
+In a repository set to Only apply, press Alt+Enter on the main keyboard and on the keypad. Open a
+report with a required to-do and confirm that the list opens after the push and that Close
+is beside the main button.
 
 ### Change overview acceptance
 

@@ -86,6 +86,12 @@ not skipped, partially applied or silently converted.
 | ZIP entries / bytes read per archive | 5,000 / 256 MiB |
 | Folder entries searched / depth | 5,000 / 2 levels below the folder |
 | Commit hooks / push | 300 / 180 seconds |
+| Source file in a name search | 2 MiB |
+| Files / usages per name search | 400 / 500 |
+| Time for declarations / usages of a name | 6 / 12 seconds |
+| Applied patches in the history | 5,000 |
+| Patches with saved review comments | 300 |
+| Message for an agent | 60,000 characters |
 
 Limit checks protect normal desktop responsiveness. Git's compressed binary
 payload framing, bounded zlib expansion and delta result sizes are validated
@@ -118,6 +124,36 @@ external writer, process termination and storage failure means an absolute
 transaction/zero-conflict guarantee would be misleading. A final mismatch is
 reported and recovery copies remain available; the tool never automatically
 rolls back over newer edits.
+
+## Undo
+
+Undo runs only when you click it. It takes the application lock, reads the recovery copy and
+refuses unless all of these hold:
+
+- Every file of the patch is byte for byte as the apply left it, and deleted files are still gone
+- No commit since the apply touched one of these files
+- None of them is staged, unless it already was before the apply
+- The repository is on the same branch
+- The recovery copy matches the hashes in its manifest
+
+All originals are written next to their targets first and then moved into place, so a full disk
+changes nothing. If a file cannot be replaced, for example because a program holds it open, the
+files done so far get the applied version back. The result is compared with the recorded hashes.
+Folders that end up empty are removed, as Git does it. The index is never written.
+
+## Looking up names and other tools
+
+Hover, declarations and usages read the files of the review and, for the rest of the repository,
+`git grep` and the working files. Nothing is run, compiled or sent anywhere. These reads are
+cancelled before an apply, a commit, an update or an undo writes to the repository.
+
+Review comments and the history are stored in the preferences database on your computer. Messages
+only go to the clipboard, and only when you click. Paths are written relative to the repository,
+and your home folder is replaced by `~`.
+
+Removing new comments rewrites the patch like an edit does. Two independent readers have to agree
+on what a comment is, and the remaining code has to be identical, for Python also as a syntax
+tree. The old patch goes to `patch-edits` first.
 
 Closing a tab or the window cancels reads and ends their Git processes. Work that writes,
 including the steps between an apply and its commit or push, is never cancelled.

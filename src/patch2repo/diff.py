@@ -45,10 +45,42 @@ class Rendered:
     note: str
     limited: bool = False
     formatted: object = None
+    # classes and functions with their lines, before and after the patch
+    outlines: tuple[tuple, tuple] = ((), ())
+
+
+def line_changes(before: str, after: str) -> list[tuple[int, int, int, int]]:
+    """Changed line ranges as (old start, old end, new start, new end), counted from 0."""
+    old, new = before.split("\n"), after.split("\n")
+    shared = min(len(old), len(new))
+    start = 0
+    while start < shared and old[start] == new[start]:
+        start += 1
+    end = 0
+    while end < shared - start and old[-1 - end] == new[-1 - end]:
+        end += 1
+    old, new = old[start : len(old) - end], new[start : len(new) - end]
+    if not old and not new:
+        return []
+    if not old or not new:
+        return [(start, start + len(old), start, start + len(new))]
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=True)
+    return [
+        (start + i, start + j, start + k, start + n)
+        for tag, i, j, k, n in matcher.get_opcodes()
+        if tag != "equal"
+    ]
 
 
 def utf16_length(value: str) -> int:
     return len(value.encode("utf-16-le")) // 2
+
+
+def character_index(text: str, position: int) -> int:
+    """The index in a Python string for a position that Qt counts in UTF-16 units."""
+    if text.isascii():
+        return min(position, len(text))
+    return len(text.encode("utf-16-le")[: position * 2].decode("utf-16-le", "ignore"))
 
 
 def decode(content: bytes, encoding: str) -> tuple[str, str]:
@@ -102,6 +134,11 @@ def _syntax(text: str, filename: str) -> list[tuple[Span, ...]]:
     except ClassNotFound:
         lexer = TextLexer(stripnl=False, ensurenl=False)
     return _spans(text, lexer)
+
+
+def highlighted(text: str, filename: str) -> list[tuple[Span, ...]]:
+    """Syntax spans for each line of a piece of code."""
+    return _syntax(text, filename)
 
 
 def spans_for_language(text: str, language: str) -> list[tuple[Span, ...]]:

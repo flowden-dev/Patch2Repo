@@ -45,6 +45,7 @@ ROLE_INDEX = Qt.ItemDataRole.UserRole
 ROLE_INFO = Qt.ItemDataRole.UserRole + 1
 ROLE_STATUS = Qt.ItemDataRole.UserRole + 2
 ROLE_BRANCH = Qt.ItemDataRole.UserRole + 3
+QWIDGETSIZE_MAX = (1 << 24) - 1
 ROLE_LABEL = Qt.ItemDataRole.UserRole + 4
 
 STATUS_COLORS = {
@@ -129,6 +130,15 @@ def mono(size: float, bold: bool = False) -> QFont:
     font.setPointSizeF(size)
     font.setBold(bold)
     return font
+
+
+def fit_chip(chip: QToolButton):
+    """Qt adds room for two spaces after the text of a tool button, so it looks off center."""
+    chip.setMaximumWidth(QWIDGETSIZE_MAX)
+    if chip.text() and chip.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextBesideIcon:
+        chip.ensurePolished()
+        spare = 2 * chip.fontMetrics().horizontalAdvance(" ")
+        chip.setMaximumWidth(chip.sizeHint().width() - spare)
 
 
 def rule() -> QFrame:
@@ -241,6 +251,71 @@ class StepTrack(QWidget):
             x += width
 
 
+class ToolPalette(QWidget):
+    """A narrow column of icon buttons in groups, right of the code."""
+
+    WIDTH = 44
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("palette")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.setFixedWidth(self.WIDTH)
+        self._column = QVBoxLayout(self)
+        self._column.setContentsMargins(5, 7, 4, 7)
+        self._column.setSpacing(3)
+        self._column.addStretch()
+
+    def add(self, icon_name: str, tip: str, slot, tone: str = "text") -> ToolButton:
+        button = ToolButton(icon_name, tip, tone)
+        button.clicked.connect(slot)
+        self._column.insertWidget(self._column.count() - 1, button)
+        return button
+
+    def add_gap(self):
+        self._column.insertSpacing(self._column.count() - 1, 5)
+        self._column.insertWidget(self._column.count() - 1, rule())
+        self._column.insertSpacing(self._column.count() - 1, 5)
+
+
+class ToolButton(QToolButton):
+    """An icon button that can carry a small count."""
+
+    def __init__(self, icon_name: str, tip: str, tone: str = "text"):
+        super().__init__()
+        self.setObjectName("tool")
+        self.setIcon(icons.icon(icon_name, tone))
+        self.setIconSize(QSize(18, 18))
+        self.setFixedSize(34, 32)
+        self.setToolTip(tip)
+        self.setAccessibleName(tip.split(" · ")[0])
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.count = 0
+
+    def set_count(self, count: int):
+        if count != self.count:
+            self.count = count
+            self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.count:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = mono(7, True)
+        text = str(min(self.count, 99))
+        width = max(13, QFontMetrics(font).horizontalAdvance(text) + 7)
+        area = QRectF(self.width() - width - 1, 1, width, 13)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(C.AMBER))
+        painter.drawRoundedRect(area, 6.5, 6.5)
+        painter.setPen(QColor(C.VOID))
+        painter.setFont(font)
+        painter.drawText(area, Qt.AlignmentFlag.AlignCenter, text)
+
+
 class StatusBanner(QFrame):
     """The status bar: what happened last, or an animation while something is running."""
 
@@ -274,9 +349,18 @@ class StatusBanner(QFrame):
         self.elapsed = QLabel()
         self.elapsed.setObjectName("statusTime")
         self.track = StepTrack()
+        self.action = QToolButton()
+        self.action.setObjectName("statusAction")
+        self.action.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.action.setIconSize(QSize(14, 14))
+        self.action.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.action.clicked.connect(self._act)
+        self.action.hide()
+        self._slot = None
         row.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignTop)
         row.addWidget(self.tag, 0, Qt.AlignmentFlag.AlignTop)
         row.addWidget(self.label, 1)
+        row.addWidget(self.action, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(self.elapsed, 0, Qt.AlignmentFlag.AlignTop)
         row.addSpacing(6)
         row.addWidget(self.track, 0, Qt.AlignmentFlag.AlignTop)
@@ -298,7 +382,22 @@ class StatusBanner(QFrame):
     def working(self) -> bool:
         return self.tone == "busy"
 
+    def offer(self, icon_name: str, text: str, slot, tip: str = ""):
+        """A button for what to do about the message. It goes away with the message."""
+        self._slot = slot
+        self.action.setIcon(icons.icon(icon_name, "signal"))
+        self.action.setText(f" {text}")
+        self.action.setToolTip(tip)
+        self.action.setAccessibleName(text)
+        self.action.show()
+
+    def _act(self):
+        if self._slot is not None:
+            self._slot()
+
     def set(self, text: str, tone: str = "info"):
+        self._slot = None
+        self.action.hide()
         self._note.stop()
         self.tone = tone
         self._message = text
@@ -864,7 +963,47 @@ class NotesView(QScrollArea):
         super().__init__(parent)
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
+        self.finished = False
         self.show_notes(None)
+
+    @staticmethod
+    def _todo_card(notes, left: bool = False) -> QFrame:
+        tone = "warn" if notes.required else "dim"
+        card = Card("Left to do" if left else "To do", "todo", tone)
+        if left:
+            card.setObjectName("todoCard")
+        for item in notes.todo:
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            tone = {"required": "warn", "recommended": "signal"}.get(item.level, "dim")
+            name = {"required": "alert", "recommended": "chevron-right"}.get(item.level, "info")
+            row.addWidget(icon_label(name, tone, 14), 0, Qt.AlignmentFlag.AlignTop)
+            column = QVBoxLayout()
+            column.setSpacing(3)
+            text = rich(item.text)
+            if left and item.level == "required":
+                text.setStyleSheet("font-size: 11pt;")
+            column.addWidget(text)
+            if item.detail:
+                column.addWidget(rich(item.detail, "dim"))
+            if item.command:
+                command = QHBoxLayout()
+                code = QLabel(item.command)
+                code.setObjectName("mono")
+                code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                code.setStyleSheet(f"color: {C.SIGNAL};")
+                command.addWidget(code, 1)
+                command.addWidget(copy_button(item.command))
+                column.addLayout(command)
+            row.addLayout(column, 1)
+            card.body.addLayout(row)
+        return card
+
+    def show_left_to_do(self, notes):
+        """The to-do list on top and in color, once everything else is done."""
+        self.finished = True
+        self.show_notes(notes)
+        self.verticalScrollBar().setValue(0)
 
     def show_notes(self, notes):
         page = QWidget()
@@ -904,6 +1043,8 @@ class NotesView(QScrollArea):
         layout.addLayout(head)
         if notes.state_note:
             layout.addWidget(rich(notes.state_note, "dim"))
+        if self.finished and notes.todo:
+            layout.addWidget(self._todo_card(notes, left=True))
         if notes.summary:
             card = Card("What changed", "file-edit", "signal")
             for item in notes.summary:
@@ -915,33 +1056,8 @@ class NotesView(QScrollArea):
                 row.addWidget(rich(text), 1)
                 card.body.addLayout(row)
             layout.addWidget(card)
-        if notes.todo:
-            card = Card(
-                "To do", "alert" if notes.required else "notes", "warn" if notes.required else "dim"
-            )
-            for item in notes.todo:
-                row = QHBoxLayout()
-                row.setSpacing(8)
-                tone = {"required": "warn", "recommended": "signal"}.get(item.level, "dim")
-                name = {"required": "alert", "recommended": "chevron-right"}.get(item.level, "info")
-                row.addWidget(icon_label(name, tone, 14), 0, Qt.AlignmentFlag.AlignTop)
-                column = QVBoxLayout()
-                column.setSpacing(3)
-                column.addWidget(rich(item.text))
-                if item.detail:
-                    column.addWidget(rich(item.detail, "dim"))
-                if item.command:
-                    command = QHBoxLayout()
-                    code = QLabel(item.command)
-                    code.setObjectName("mono")
-                    code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                    code.setStyleSheet(f"color: {C.SIGNAL};")
-                    command.addWidget(code, 1)
-                    command.addWidget(copy_button(item.command))
-                    column.addLayout(command)
-                row.addLayout(column, 1)
-                card.body.addLayout(row)
-            layout.addWidget(card)
+        if notes.todo and not self.finished:
+            layout.addWidget(self._todo_card(notes))
         if notes.problems:
             card = Card("Issues", "alert", "warn")
             for item in notes.problems:

@@ -8,13 +8,18 @@ import logging
 import os
 import shutil
 import sqlite3
+import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass, fields
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from .patch import PatchError
 
+HISTORY_LIMIT = 5000
+HISTORY_FILES = 400
 DATA_VARIABLES = ("PATCH2REPO_DATA", "PATCHTOREPO_DATA")
 
 
@@ -42,6 +47,64 @@ def legacy_directory() -> Path:
 
 def path_key(path: Path | str) -> str:
     return os.path.normcase(str(Path(path).resolve()))
+
+
+@dataclass(frozen=True)
+class HistoryEntry:
+    """One applied patch and what became of it."""
+
+    applied: float
+    patch: str
+    repository: str
+    id: int = 0
+    title: str = ""
+    branch: str = ""
+    files: tuple[str, ...] = ()
+    added: int = 0
+    removed: int = 0
+    backup: str = ""
+    commit_id: str = ""
+    subject: str = ""
+    pushed: bool = False
+    undone: bool = False
+
+    def matches(self, words: list[str]) -> bool:
+        """Every search word occurs somewhere in the entry."""
+        text = "\n".join(
+            (
+                self.patch,
+                self.title,
+                self.repository,
+                self.branch,
+                self.commit_id,
+                self.subject,
+                *self.files,
+            )
+        ).casefold()
+        return all(word in text for word in words)
+
+
+def _from_backup(file: Path) -> HistoryEntry | None:
+    from .patch import Patch
+
+    try:
+        with zipfile.ZipFile(file) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            patch = Patch.parse(archive.read("reviewed.patch"), str(manifest["patch"]))
+            when = datetime.strptime(manifest["created_utc"], "%Y%m%dT%H%M%SZ")
+            return HistoryEntry(
+                when.replace(tzinfo=UTC).timestamp(),
+                patch.name,
+                str(manifest["repo"]),
+                branch=str(manifest.get("branch", "")),
+                files=tuple(change.path for change in patch.files),
+                added=sum(change.added for change in patch.files),
+                removed=sum(change.removed for change in patch.files),
+                backup=str(file),
+            )
+    except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as exc:
+        logging.getLogger("patch2repo").info("History from %s: %s", file.name, exc)
+        return None
 
 
 class Store:
@@ -100,6 +163,18 @@ class Store:
                 CREATE TABLE IF NOT EXISTS repositories (
                     path_key TEXT PRIMARY KEY, path TEXT NOT NULL, used REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS history (
+                    id INTEGER PRIMARY KEY, applied REAL NOT NULL, patch TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '', repository TEXT NOT NULL,
+                    branch TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '[]',
+                    added INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0,
+                    backup TEXT NOT NULL DEFAULT '', commit_id TEXT NOT NULL DEFAULT '',
+                    subject TEXT NOT NULL DEFAULT '', pushed INTEGER NOT NULL DEFAULT 0,
+                    undone INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS remarks (
+                    digest TEXT PRIMARY KEY, data TEXT NOT NULL, used REAL NOT NULL
+                );
             """)
 
     @contextmanager
@@ -147,6 +222,101 @@ class Store:
     def forget(self, path: Path | str) -> None:
         with self.connect() as db:
             db.execute("DELETE FROM repositories WHERE path_key=?", (path_key(path),))
+
+    # applied patches
+
+    def add_history(self, entry: HistoryEntry) -> int:
+        with self.connect() as db:
+            number = self._insert(db, entry)
+            db.execute(
+                "DELETE FROM history WHERE id NOT IN "
+                "(SELECT id FROM history ORDER BY applied DESC LIMIT ?)",
+                (HISTORY_LIMIT,),
+            )
+        return number
+
+    @staticmethod
+    def _insert(db, entry: HistoryEntry) -> int:
+        row = asdict(entry)
+        del row["id"]
+        row["files"] = json.dumps(list(entry.files[:HISTORY_FILES]))
+        names = ", ".join(row)
+        marks = ", ".join("?" for _ in row)
+        return db.execute(
+            f"INSERT INTO history ({names}) VALUES ({marks})", tuple(row.values())
+        ).lastrowid
+
+    def update_history(self, number: int, **changes) -> None:
+        if unknown := set(changes) - {"commit_id", "subject", "pushed", "undone"}:
+            raise ValueError(f"Unknown history fields: {unknown}")
+        names = ", ".join(f"{name}=?" for name in changes)
+        with self.connect() as db:
+            db.execute(f"UPDATE history SET {names} WHERE id=?", (*changes.values(), number))
+
+    def history(self) -> list[HistoryEntry]:
+        """Applied patches, newest first."""
+        names = [item.name for item in fields(HistoryEntry)]
+        with self.connect() as db:
+            rows = db.execute(
+                f"SELECT {', '.join(names)} FROM history ORDER BY applied DESC, id DESC"
+            ).fetchall()
+        found = []
+        for row in rows:
+            values = dict(zip(names, row, strict=True))
+            try:
+                values["files"] = tuple(json.loads(values["files"]))
+            except (TypeError, ValueError):
+                values["files"] = ()
+            values["pushed"], values["undone"] = bool(values["pushed"]), bool(values["undone"])
+            found.append(HistoryEntry(**values))
+        return found
+
+    def import_backups(self) -> int:
+        """Fill the history once from the recovery copies of earlier versions."""
+        if self.get("backups_imported", False):
+            return 0
+        with self.connect() as db:
+            known = {row[0] for row in db.execute("SELECT backup FROM history")}
+        entries = []
+        folder = self.folder / "backups"
+        files = sorted(folder.glob("*.zip"), reverse=True) if folder.is_dir() else []
+        for file in files[:HISTORY_LIMIT]:
+            if str(file) in known:
+                continue
+            entry = _from_backup(file)
+            if entry is not None:
+                entries.append(entry)
+        with self.connect() as db:
+            for entry in entries:
+                self._insert(db, entry)
+        self.set("backups_imported", True)
+        return len(entries)
+
+    # review comments
+
+    def remarks(self, digest: str) -> list:
+        with self.connect() as db:
+            row = db.execute("SELECT data FROM remarks WHERE digest=?", (digest,)).fetchone()
+        try:
+            return json.loads(row[0]) if row else []
+        except ValueError:
+            return []
+
+    def save_remarks(self, digest: str, rows: list) -> None:
+        import time
+
+        with self.connect() as db:
+            if not rows:
+                db.execute("DELETE FROM remarks WHERE digest=?", (digest,))
+                return
+            db.execute(
+                "INSERT OR REPLACE INTO remarks VALUES (?, ?, ?)",
+                (digest, json.dumps(rows), time.time()),
+            )
+            db.execute(
+                "DELETE FROM remarks WHERE digest NOT IN "
+                "(SELECT digest FROM remarks ORDER BY used DESC LIMIT 300)"
+            )
 
     def import_legacy(self) -> int:
         if os.name != "nt" or self.get("legacy_imported", False):
