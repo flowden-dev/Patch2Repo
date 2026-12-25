@@ -16,13 +16,15 @@ from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from . import __version__
+from . import __version__, helpers
 from .integration import KINDS, install_menu, normalize_kinds, prune_installations, uninstall_menu
 from .storage import Store, data_override, legacy_directory
 from .theme import C, load_fonts, stylesheet
 
 HANDOFF_SECONDS = 6
 MAX_PATHS = 64
+# Windows cuts this to whole milliseconds, and with 0 the waiting threads would never rest
+SWITCH_SECONDS = 0.001
 
 
 class Instance:
@@ -195,9 +197,10 @@ def main(argv=None) -> int:
         "--smoke-test", action="store_true", help="Open an isolated test window and exit"
     )
     args = parser.parse_args(argv)
-    from .desktop import set_app_id
+    from .desktop import set_app_id, shorten_waits
 
     set_app_id()
+    shorten_waits()
     app = QApplication.instance() or QApplication(sys.argv[:1])
     configure(app)
     test_dir = tempfile.TemporaryDirectory(prefix="patch2repo-smoke-") if args.smoke_test else None
@@ -234,6 +237,9 @@ def main(argv=None) -> int:
             return 0
         from .window import MainWindow
 
+        helpers.start()
+        # threads hand over sooner, so the window does not wait for work in the background
+        sys.setswitchinterval(SWITCH_SECONDS)
         window = MainWindow(store, initial)
         if instance:
             instance.attach(window)
@@ -254,7 +260,8 @@ def main(argv=None) -> int:
 
             def finish_smoke():
                 tab = window.current_tab()
-                if window.idle() and tab and tab.review and tab.diff.rendered.left:
+                shown = tab and tab.review and tab.diff.rendered.left
+                if window.idle() and shown and helpers.up():
                     window.close()
 
             QTimer.singleShot(15000, lambda: app.exit(1))
@@ -270,6 +277,7 @@ def main(argv=None) -> int:
         return 1
     finally:
         sys.excepthook = previous_hook
+        helpers.stop()
         if instance:
             instance.server.close()
             if instance.lock.isLocked():

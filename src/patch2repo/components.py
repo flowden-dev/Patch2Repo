@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from PySide6.QtCore import (
@@ -17,14 +18,26 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPen
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QKeySequence,
+    QLinearGradient,
+    QPainter,
+    QPen,
+)
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -715,17 +728,8 @@ class FileDelegate(QStyledItemDelegate):
         icons.icon(icon_name, tone).paint(
             painter, QRect(rect.left() + 9, rect.center().y() - 7, 14, 14)
         )
-        tag_font = mono(7, True)
-        painter.setFont(tag_font)
         tag_rect = QRectF(rect.left() + self.STATE_WIDTH + 2, rect.center().y() - 8, 30, 16)
-        color = QColor(tag_color)
-        fill = QColor(color)
-        fill.setAlpha(38)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(fill)
-        painter.drawRoundedRect(tag_rect, 3, 3)
-        painter.setPen(color)
-        painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, tag)
+        paint_tag(painter, tag_rect, tag, tag_color)
         left = int(tag_rect.right()) + 9
         kind_width = 16
         width = rect.right() - left - kind_width - 6
@@ -765,6 +769,163 @@ class FileDelegate(QStyledItemDelegate):
     @classmethod
     def state_hit(cls, rect: QRect, point: QPoint) -> bool:
         return rect.left() <= point.x() <= rect.left() + cls.STATE_WIDTH
+
+
+@dataclass(frozen=True)
+class FileRow:
+    path: str
+    # empty when only the path is known
+    kind: str = ""
+    counts: tuple[int, int] | None = None
+    binary: bool = False
+
+
+class FileRowDelegate(QStyledItemDelegate):
+    """One line per file: language, name, folder, changed lines and the kind of change."""
+
+    HEIGHT = 28
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.widths = (0, 0)
+
+    def measure(self, rows):
+        """The numbers of all rows form two columns."""
+        metrics = QFontMetrics(mono(8.75))
+        counts = [row.counts for row in rows if row.counts]
+        self.widths = tuple(
+            max((metrics.horizontalAdvance(f"+{c[side]:,}") for c in counts), default=0)
+            for side in (0, 1)
+        )
+
+    def sizeHint(self, option, index):
+        return QSize(200, self.HEIGHT)
+
+    def paint(self, painter, option, index):
+        row = index.data(ROLE_INFO)
+        if row is None:
+            return super().paint(painter, option, index)
+        rect, middle = option.rect, Qt.AlignmentFlag.AlignVCenter
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(rect, QColor(C.HOVER))
+        elif option.state & QStyle.StateFlag.State_MouseOver:
+            painter.fillRect(rect, QColor(C.RAISED))
+        tag, color = file_tag(row.path, row.binary)
+        chip = QRectF(rect.left() + 10, rect.center().y() - 7, 30, 16)
+        paint_tag(painter, chip, tag, color)
+        right = rect.right() - 12
+        if row.kind:
+            painter.setFont(mono(8, True))
+            painter.setPen(QColor(FileDelegate.KIND_COLORS.get(row.kind, C.DIM)))
+            area = QRect(right - 12, rect.top(), 14, rect.height())
+            painter.drawText(area, Qt.AlignmentFlag.AlignCenter, row.kind[:1])
+        right -= 26
+        painter.setFont(mono(8.75))
+        if row.counts:
+            sides = ((1, "+", C.ADDED), (0, "−", C.REMOVED))
+            for side, sign, tone in sides:
+                painter.setPen(QColor(tone if row.counts[side] else C.FAINT))
+                area = QRect(
+                    right - self.widths[side], rect.top(), self.widths[side], rect.height()
+                )
+                text = f"{sign}{row.counts[side]:,}"
+                painter.drawText(area, middle | Qt.AlignmentFlag.AlignRight, text)
+                right -= self.widths[side] + 12
+        elif row.binary:
+            painter.setPen(QColor(C.FAINT))
+            area = QRect(right - 60, rect.top(), 60, rect.height())
+            painter.drawText(area, middle | Qt.AlignmentFlag.AlignRight, "binary")
+            right -= 72
+        paint_path(painter, QRect(int(chip.right()) + 10, rect.top(), 0, rect.height()), right, row)
+        painter.restore()
+
+
+def paint_tag(painter: QPainter, area: QRectF, tag: str, tone: str):
+    """The language of a file on a soft background in its color."""
+    fill = QColor(tone)
+    fill.setAlpha(38)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(fill)
+    painter.drawRoundedRect(area, 3, 3)
+    painter.setFont(mono(7, True))
+    painter.setPen(QColor(tone))
+    painter.drawText(area, Qt.AlignmentFlag.AlignCenter, tag)
+
+
+def paint_path(painter: QPainter, area: QRect, right: int, row: FileRow):
+    """The file name first, then its folder in a quiet color."""
+    place, middle = PurePosixPath(row.path), Qt.AlignmentFlag.AlignVCenter
+    font, small = mono(9.25), mono(8.25)
+    metrics, room = QFontMetrics(font), right - area.left() - 10
+    name = metrics.elidedText(place.name, Qt.TextElideMode.ElideMiddle, room)
+    painter.setFont(font)
+    painter.setPen(QColor(C.TEXT))
+    painter.drawText(QRect(area.left(), area.top(), room, area.height()), middle, name)
+    used = metrics.horizontalAdvance(name) + 14
+    folder = "" if str(place.parent) == "." else str(place.parent)
+    if folder and room - used > 40:
+        painter.setFont(small)
+        painter.setPen(QColor(C.FAINT))
+        shown = QFontMetrics(small).elidedText(folder, Qt.TextElideMode.ElideLeft, room - used)
+        left = area.left() + used
+        painter.drawText(QRect(left, area.top() + 1, room - used, area.height()), middle, shown)
+
+
+class FileList(QListWidget):
+    """The files of a patch, to read and to copy their paths."""
+
+    LIMIT = 1000
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("fileRows")
+        self.rows: tuple[FileRow, ...] = ()
+        self.setItemDelegate(FileRowDelegate(self))
+        self.setMouseTracking(True)
+        self.setUniformItemSizes(True)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._menu)
+
+    def show_rows(self, rows: tuple[FileRow, ...]):
+        if rows == self.rows:
+            return
+        self.rows = rows
+        self.itemDelegate().measure(rows)
+        self.clear()
+        for row in rows[: self.LIMIT]:
+            item = QListWidgetItem(row.path)
+            item.setData(ROLE_INFO, row)
+            item.setToolTip(f"{row.path}\n{row.kind}" if row.kind else row.path)
+            self.addItem(item)
+        if len(rows) > self.LIMIT:
+            item = QListWidgetItem(f"… {len(rows) - self.LIMIT:,} more")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.addItem(item)
+
+    def copy_paths(self):
+        paths = [i.data(ROLE_INFO).path for i in self.selectedItems() if i.data(ROLE_INFO)]
+        if paths:
+            QApplication.clipboard().setText("\n".join(paths))
+
+    def _menu(self, point: QPoint):
+        if not self.selectedItems():
+            return
+        menu = QMenu(self)
+        text = "Copy path" if len(self.selectedItems()) == 1 else "Copy paths"
+        menu.addAction(icons.icon("copy"), f"{text}\tCtrl+C", self.copy_paths)
+        menu.exec(self.viewport().mapToGlobal(point))
+        menu.deleteLater()
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.Copy):
+            self.copy_paths()
+            return
+        super().keyPressEvent(event)
 
 
 class ReviewMeter(QWidget):

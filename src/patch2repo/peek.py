@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import html
+from dataclasses import dataclass
+from functools import partial
 from pathlib import PurePosixPath
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
@@ -14,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -27,10 +30,10 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
-from .components import file_tag, fit_chip, mono
+from .components import file_tag, fit_chip, mono, paint_tag
 from .diff import Line, Rendered, character_index, highlighted, utf16_length
 from .feedback import Remark
-from .lookup import Found, Usage
+from .lookup import Found, Reference
 from .overview import OverviewData
 from .symbols import Declaration, is_keyword
 from .theme import MONO_FAMILY, UI_FAMILY, C
@@ -48,6 +51,7 @@ KIND_ICONS = {
     "value": "dot",
 }
 ROLE = Qt.ItemDataRole.UserRole
+Edge = Qt.Edge
 GAP = 6
 # a popup below the name may get this low before it moves above it
 ENOUGH = 300
@@ -63,11 +67,11 @@ def code_html(text: str, path: str) -> str:
     for line, spans in zip(text.split("\n"), highlighted(text, path), strict=False):
         data = line.encode("utf-16-le")
         cells, position = [], 0
-        for span in spans:
-            begin, end = span.start * 2, (span.start + span.length) * 2
+        for start, length, color, _, _ in spans:
+            begin, end = start * 2, (start + length) * 2
             cells.append(html.escape(data[position:begin].decode("utf-16-le", "replace")))
             part = html.escape(data[begin:end].decode("utf-16-le", "replace"))
-            cells.append(f'<span style="color:{span.color}">{part}</span>')
+            cells.append(f'<span style="color:{color}">{part}</span>')
             position = end
         cells.append(html.escape(data[position:].decode("utf-16-le", "replace")))
         rows.append("".join(cells))
@@ -129,6 +133,123 @@ class Panel(QWidget):
             top = max(room.top(), area.top() - GAP - height)
         left = max(room.left(), min(area.left() - indent, room.right() - width))
         self.setGeometry(QRect(QPoint(left, top), QSize(width, height)))
+
+
+class Grip(QWidget):
+    """Moves its window with the mouse, or resizes it at the given edges."""
+
+    CURSORS = {
+        Edge.LeftEdge: Qt.CursorShape.SizeHorCursor,
+        Edge.RightEdge: Qt.CursorShape.SizeHorCursor,
+        Edge.TopEdge: Qt.CursorShape.SizeVerCursor,
+        Edge.BottomEdge: Qt.CursorShape.SizeVerCursor,
+        Edge.LeftEdge | Edge.TopEdge: Qt.CursorShape.SizeFDiagCursor,
+        Edge.RightEdge | Edge.BottomEdge: Qt.CursorShape.SizeFDiagCursor,
+        Edge.RightEdge | Edge.TopEdge: Qt.CursorShape.SizeBDiagCursor,
+        Edge.LeftEdge | Edge.BottomEdge: Qt.CursorShape.SizeBDiagCursor,
+    }
+
+    def __init__(self, panel: LoosePanel, edges=None):
+        super().__init__(panel)
+        self.panel, self.edges = panel, edges
+        self._from: tuple[QPoint, QRect] | None = None
+        if edges is not None:
+            self.setCursor(self.CURSORS[edges])
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._from = event.globalPosition().toPoint(), self.panel.geometry()
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self._from is not None:
+            start, area = self._from
+            self.panel.dragged(area, event.globalPosition().toPoint() - start, self.edges)
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        self._from = None
+        event.accept()
+
+    def paintEvent(self, event):
+        if self.edges != Edge.RightEdge | Edge.BottomEdge:
+            return super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(C.DIM))
+        right, bottom = self.width() - 5, self.height() - 5
+        for across, up in ((0, 0), (4, 0), (0, 4), (8, 0), (4, 4), (0, 8)):
+            painter.drawRect(right - across, bottom - up, 1, 1)
+        painter.end()
+
+
+class LoosePanel(Panel):
+    """A panel that the user can move and resize."""
+
+    RIM, CORNER = 5, 14
+    SMALLEST = QSize(620, 320)
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.placed = False
+        self.setMinimumSize(self.SMALLEST)
+        self.grips = [Grip(self, edges) for edges in Grip.CURSORS]
+
+    def dragged(self, area: QRect, by: QPoint, edges):
+        """`by` is the way of the mouse since the window was at `area`."""
+        area = QRect(area)
+        if edges is None:
+            area.translate(by)
+        else:
+            if edges & Edge.LeftEdge:
+                area.setLeft(min(area.left() + by.x(), area.right() - self.minimumWidth() + 1))
+            if edges & Edge.RightEdge:
+                area.setRight(max(area.right() + by.x(), area.left() + self.minimumWidth() - 1))
+            if edges & Edge.TopEdge:
+                area.setTop(min(area.top() + by.y(), area.bottom() - self.minimumHeight() + 1))
+            if edges & Edge.BottomEdge:
+                area.setBottom(max(area.bottom() + by.y(), area.top() + self.minimumHeight() - 1))
+        self.placed = True
+        self.setGeometry(reachable(area) if edges is None else area)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        width, height, rim, corner = self.width(), self.height(), self.RIM, self.CORNER
+        for grip in self.grips:
+            edges = grip.edges
+            across = edges & (Edge.LeftEdge | Edge.RightEdge)
+            along = edges & (Edge.TopEdge | Edge.BottomEdge)
+            # small at the top, where the buttons are
+            size = corner if edges & Edge.BottomEdge else 8
+            wide = size if across and along else rim if across else width
+            high = size if across and along else rim if along else height
+            grip.setGeometry(
+                width - wide if edges & Edge.RightEdge else 0,
+                height - high if edges & Edge.BottomEdge else 0,
+                wide,
+                high,
+            )
+            grip.raise_()
+
+
+def reachable(area: QRect) -> QRect:
+    """Keeps the title of a window on a screen, so it can always be moved again."""
+    screens = [screen.availableGeometry() for screen in QGuiApplication.screens()]
+    title = QRect(area.left(), area.top(), area.width(), 36)
+    for room in screens:
+        seen = room.intersected(title)
+        if seen.width() >= min(120, area.width()) and seen.height() >= 20:
+            return area
+    if not screens:
+        return area
+    room = min(screens, key=lambda r: (r.center() - title.center()).manhattanLength())
+    return QRect(
+        QPoint(
+            max(room.left() + 120 - area.width(), min(area.left(), room.right() - 120)),
+            max(room.top(), min(area.top(), room.bottom() - 36)),
+        ),
+        area.size(),
+    )
 
 
 class HoverCard(Panel):
@@ -197,7 +318,7 @@ def place_html(d: Declaration, more: int = 0) -> str:
 
 
 class PlaceDelegate(QStyledItemDelegate):
-    """Rows of the usage list: a file, or a line of code with the name in color."""
+    """Rows of the reference list: a file, or a line of code with the name in color."""
 
     def sizeHint(self, option, index):
         kind = index.data(ROLE)[0]
@@ -223,14 +344,7 @@ class PlaceDelegate(QStyledItemDelegate):
     def _file(painter, rect, path: str, count: int):
         tag, color = file_tag(path)
         chip = QRectF(rect.left() + 10, rect.center().y() - 7, 28, 15)
-        fill = QColor(color)
-        fill.setAlpha(38)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(fill)
-        painter.drawRoundedRect(chip, 3, 3)
-        painter.setFont(mono(7, True))
-        painter.setPen(QColor(color))
-        painter.drawText(chip, Qt.AlignmentFlag.AlignCenter, tag)
+        paint_tag(painter, chip, tag, color)
         place = PurePosixPath(path)
         name_font, small = mono(9, True), mono(8)
         x, room = int(chip.right()) + 8, rect.right() - int(chip.right()) - 40
@@ -255,7 +369,7 @@ class PlaceDelegate(QStyledItemDelegate):
         )
 
     @staticmethod
-    def _line(painter, rect, icon: str, tone: str, usage: Usage):
+    def _line(painter, rect, icon: str, tone: str, reference: Reference):
         icons.icon(icon, tone).paint(
             painter, QRect(rect.left() + 12, rect.center().y() - 6, 13, 13)
         )
@@ -264,12 +378,12 @@ class PlaceDelegate(QStyledItemDelegate):
         painter.setFont(font)
         painter.setPen(QColor(C.FAINT))
         number = QRect(rect.left() + 28, rect.top(), 42, rect.height())
-        painter.drawText(number, _MIDDLE | Qt.AlignmentFlag.AlignRight, str(usage.line))
+        painter.drawText(number, _MIDDLE | Qt.AlignmentFlag.AlignRight, str(reference.line))
         x, right = rect.left() + 80, rect.right() - 8
-        lead = len(usage.text) - len(usage.text.lstrip())
-        head = usage.text[lead : usage.column].expandtabs(4)
-        name = usage.text[usage.column : usage.column + usage.length]
-        tail = usage.text[usage.column + usage.length :].rstrip().expandtabs(4)[:300]
+        lead = len(reference.text) - len(reference.text.lstrip())
+        head = reference.text[lead : reference.column].expandtabs(4)
+        name = reference.text[reference.column : reference.column + reference.length]
+        tail = reference.text[reference.column + reference.length :].rstrip().expandtabs(4)[:300]
         width = QFontMetrics(bold).horizontalAdvance(name)
         # the name has to stay visible, so a long beginning is cut on its left
         head = metrics.elidedText(
@@ -295,21 +409,33 @@ class PlaceDelegate(QStyledItemDelegate):
 _MIDDLE = Qt.AlignmentFlag.AlignVCenter
 
 
-class PeekPopup(Panel):
-    """Declarations and usages of a name with the code around them.
+@dataclass
+class Step:
+    """One name that was looked up, and how it was left."""
+
+    found: Found
+    mode: str
+    row: int = -1
+    untouched: bool = False
+
+
+class PeekPopup(LoosePanel):
+    """Declarations and references of a name with the code around them.
 
     `tools` answers questions about names and opens places; see CodeTools."""
 
-    SIZE = QSize(1020, 430)
-    SMALL = QSize(760, 330)
+    LARGEST = QSize(1560, 980)
+    LIST_WIDTH = 440
+    KEPT = 60
 
     def __init__(self, parent, tools):
         super().__init__(parent)
         self.tools = tools
         self.found: Found | None = None
         self.mode = "declaration"
-        self.trail: list[tuple[Found, str, int]] = []
-        self._area = QRect()
+        self.steps: list[Step] = []
+        self.at = -1
+        self._lost = False
         self._shown = ("", True)
         self._frame_number = 0
         layout = QVBoxLayout(self.frame)
@@ -320,6 +446,7 @@ class PeekPopup(Panel):
         self.list.setObjectName("places")
         self.list.setItemDelegate(PlaceDelegate(self.list))
         self.list.setMouseTracking(True)
+        self.list.setMinimumWidth(200)
         self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.currentItemChanged.connect(self._picked)
@@ -327,13 +454,16 @@ class PeekPopup(Panel):
         self.code = CompareEditor()
         self.code.has_names = True
         self.code.asked.connect(self._asked)
+        self.code.menu_wanted.connect(self._menu)
         self.code.setObjectName("peekCode")
+        self.code.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.message = QLabel()
         self.message.setObjectName("dim")
         self.message.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.message.setWordWrap(True)
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.pages = QStackedWidget()
+        self.pages.setMinimumWidth(240)
         self.pages.addWidget(self.code)
         self.pages.addWidget(self.message)
         self.body = QSplitter(Qt.Orientation.Horizontal)
@@ -341,12 +471,18 @@ class PeekPopup(Panel):
         self.body.setChildrenCollapsible(False)
         self.body.addWidget(self.list)
         self.body.addWidget(self.pages)
-        self.body.setSizes([400, 620])
-        layout.addWidget(self.body, 1)
+        self.body.setStretchFactor(0, 0)
+        self.body.setStretchFactor(1, 1)
+        self.body.splitterMoved.connect(self._divided)
+        # the rim is where the mouse resizes the window
+        rim = QHBoxLayout()
+        rim.setContentsMargins(self.RIM - 1, 0, self.RIM - 1, 0)
+        rim.addWidget(self.body)
+        layout.addLayout(rim, 1)
         foot = QWidget()
         foot.setObjectName("popupFoot")
         row = QHBoxLayout(foot)
-        row.setContentsMargins(12, 4, 12, 5)
+        row.setContentsMargins(12, 4, 20, 5)
         self.where = QLabel()
         self.where.setObjectName("hoverPlace")
         self.where.setTextFormat(Qt.TextFormat.RichText)
@@ -356,44 +492,53 @@ class PeekPopup(Panel):
         row.addWidget(self.where, 1)
         row.addWidget(self.extra)
         layout.addWidget(foot)
+        self._list_width = self.LIST_WIDTH
         self._timer = QTimer(self)
         self._timer.setInterval(40)
         self._timer.timeout.connect(self._spin)
         for keys, slot in (
             ("F12", lambda: self._asked("declaration")),
-            ("Shift+F12", lambda: self._asked("usages")),
+            ("Shift+F12", lambda: self._asked("references")),
             ("Alt+Left", self.back),
             ("Backspace", self.back),
+            ("Alt+Right", self.forward),
             ("Ctrl+E", self.open_editor),
         ):
             QShortcut(QKeySequence(keys), self, slot)
-        self.list.installEventFilter(self)
-        self.code.installEventFilter(self)
+        for part in (self.list, self.code, self.list.viewport(), self.code.viewport()):
+            part.installEventFilter(self)
+        self._update_arrows()
 
     def _build_head(self):
-        head = QWidget()
+        head = Grip(self)
         head.setObjectName("popupHead")
+        head.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         row = QHBoxLayout(head)
-        row.setContentsMargins(10, 6, 6, 6)
+        row.setContentsMargins(8, 6, 8, 6)
         row.setSpacing(7)
-        self.back_button = _tool("arrow-left", "Back · Backspace", self.back)
+        self.back_button = _tool("arrow-left", "Back · Alt+Left", self.back)
+        self.forward_button = _tool("arrow-right", "Forward · Alt+Right", self.forward)
         self.icon = QLabel()
         self.icon.setFixedSize(18, 18)
         self.title = QLabel()
         self.title.setObjectName("popupTitle")
         self.title.setTextFormat(Qt.TextFormat.RichText)
+        # the mouse moves the window here as well
+        self.title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         row.addWidget(self.back_button)
+        row.addWidget(self.forward_button)
+        row.addSpacing(3)
         row.addWidget(self.icon)
         row.addWidget(self.title)
         row.addSpacing(8)
         self.declaration_chip = self._chip("declaration", "Declaration · F12")
-        self.usages_chip = self._chip("usages", "Usages in the repository · Shift+F12")
+        self.references_chip = self._chip("references", "References in the repository · Shift+F12")
         self.untouched_chip = self._chip("ring", "Only places the patch does not change", "warn")
         self.untouched_chip.setObjectName("chipWarn")
         self.declaration_chip.clicked.connect(lambda: self.show_mode("declaration"))
-        self.usages_chip.clicked.connect(lambda: self.show_mode("usages"))
-        self.untouched_chip.clicked.connect(self._filter)
-        for chip in (self.declaration_chip, self.usages_chip, self.untouched_chip):
+        self.references_chip.clicked.connect(lambda: self.show_mode("references"))
+        self.untouched_chip.clicked.connect(lambda: self.show_mode("references"))
+        for chip in (self.declaration_chip, self.references_chip, self.untouched_chip):
             row.addWidget(chip)
         row.addStretch()
         self.go_button = _tool("columns", "Show in the comparison · Enter", self.go, "signal")
@@ -417,15 +562,67 @@ class PeekPopup(Panel):
         chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         return chip
 
-    # content
+    # the names that were looked up
 
-    def open_at(self, area: QRect, mode: str):
-        self._area, self.mode = area, mode
-        self.found, self.trail = None, []
+    def begin(self, mode: str):
+        """Open the window for a new question. `arrived` or `show_problem` brings the answer."""
+        self._leave()
+        self.found, self.mode, self._lost = None, mode, True
+        self.untouched_chip.setChecked(False)
         self._wait("Searching…")
-        self._resize()
-        self.show()
+        if not self.isVisible():
+            self.tools.dress(self.code)
+            self._take_place()
+            self.show()
         self.code.setFocus()
+
+    def arrived(self, found: Found):
+        """A new name goes behind the one on screen, like a page in a browser."""
+        del self.steps[self.at + 1 :]
+        if self.steps and self.steps[-1].found == found:
+            self.steps.pop()
+        self.steps.append(Step(found, self.mode))
+        del self.steps[: -self.KEPT]
+        self._show(len(self.steps) - 1)
+
+    def _leave(self):
+        if self.found is not None and 0 <= self.at < len(self.steps):
+            step = self.steps[self.at]
+            step.mode, step.row = self.mode, self.list.currentRow()
+            step.untouched = self.untouched_chip.isChecked()
+
+    def _show(self, at: int):
+        self.at, self._lost = at, False
+        step = self.steps[at]
+        self.untouched_chip.setChecked(step.untouched)
+        self.mode = step.mode
+        self.show_found(step.found, step.row)
+
+    def back(self):
+        if self.back_button.isEnabled():
+            self._leave()
+            self._show(self.at if self._lost else self.at - 1)
+
+    def forward(self):
+        if self.forward_button.isEnabled():
+            self._leave()
+            self._show(self.at + 1)
+
+    def forget(self):
+        """The patch or its files are different now, so earlier answers may be wrong."""
+        self.steps.clear()
+        self.at = -1
+        self._shown = ("", True)
+        self._update_arrows()
+
+    def _update_arrows(self):
+        searching = self._timer.isActive()
+        self.back_button.setEnabled(not searching and (self.at > 0 or self._lost and self.at == 0))
+        self.forward_button.setEnabled(
+            not searching and not self._lost and self.at < len(self.steps) - 1
+        )
+
+    # content
 
     def _wait(self, text: str):
         self.list.blockSignals(True)
@@ -434,15 +631,16 @@ class PeekPopup(Panel):
         self.message.setText(text)
         self.pages.setCurrentIndex(1)
         self.title.setText(f'<span style="color:{C.DIM}">{html.escape(text)}</span>')
-        for part in (self.declaration_chip, self.usages_chip, self.untouched_chip):
+        for part in (self.declaration_chip, self.references_chip, self.untouched_chip):
             part.hide()
         for part in (self.go_button, self.editor_button):
             part.setEnabled(False)
-        self.back_button.setVisible(bool(self.trail))
         self.where.clear()
         self.extra.clear()
-        self.list.setVisible(self.mode == "usages")
+        self.list.setVisible(self.mode == "references")
+        self._divide()
         self._timer.start()
+        self._update_arrows()
         self._spin()
 
     def _spin(self):
@@ -450,8 +648,9 @@ class PeekPopup(Panel):
         frames = icons.spinner("signal", 18, self.devicePixelRatioF())
         self.icon.setPixmap(frames[self._frame_number % icons.SPINNER_FRAMES])
 
-    def show_found(self, found: Found):
+    def show_found(self, found: Found, row: int = -1):
         self._timer.stop()
+        self._update_arrows()
         self.found = found
         best = found.declarations[0] if found.declarations else None
         kind = best.kind if best else ""
@@ -466,30 +665,26 @@ class PeekPopup(Panel):
             else ""
         )
         self.title.setText(f"{owner}<b>{html.escape(found.name)}</b>")
-        self.show_mode(self.mode)
+        self.show_mode(self.mode, row)
 
     def show_problem(self, text: str):
         self._timer.stop()
+        self._update_arrows()
         self.icon.setPixmap(icons.pixmap("info", "dim", 18, self.devicePixelRatioF()))
         self.title.clear()
         self.message.setText(text)
 
-    def _usages(self) -> tuple[Usage, ...]:
+    def _references(self) -> tuple[Reference, ...]:
         if self.untouched_chip.isChecked():
             return self.found.untouched
-        return self.found.usages
-
-    def _filter(self):
-        if self.mode != "usages":
-            self.mode = "usages"
-        self.show_mode("usages")
+        return self.found.references
 
     def show_mode(self, mode: str, row: int = -1):
         if self.found is None:
             return
         self.mode = mode
         found = self.found
-        declarations, usages = found.declarations, found.usages
+        declarations, references = found.declarations, found.references
         count = len(declarations)
         self.declaration_chip.setText(f" {count}" if count > 1 else "")
         self.declaration_chip.setToolButtonStyle(
@@ -497,35 +692,34 @@ class PeekPopup(Panel):
             if count > 1
             else Qt.ToolButtonStyle.ToolButtonIconOnly
         )
-        self.usages_chip.setText(f" {len(usages)}{'+' if found.limited else ''}")
+        self.references_chip.setText(f" {len(references)}{'+' if found.limited else ''}")
         self.untouched_chip.setText(f" {len(found.untouched)} not changed")
-        for chip in (self.declaration_chip, self.usages_chip, self.untouched_chip):
+        for chip in (self.declaration_chip, self.references_chip, self.untouched_chip):
             fit_chip(chip)
         self.declaration_chip.setChecked(mode == "declaration")
-        self.usages_chip.setChecked(mode == "usages")
+        self.references_chip.setChecked(mode == "references")
         self.declaration_chip.setVisible(bool(declarations))
-        self.usages_chip.setVisible(bool(usages))
-        self.untouched_chip.setVisible(mode == "usages" and bool(found.untouched))
-        self.back_button.setVisible(bool(self.trail))
+        self.references_chip.setVisible(bool(references))
+        self.untouched_chip.setVisible(mode == "references" and bool(found.untouched))
         notes = []
-        if mode == "usages" and found.in_text:
+        if mode == "references" and found.in_text:
             notes.append(f"{found.in_text} more in comments and text")
-        if mode == "usages" and found.elsewhere:
+        if mode == "references" and found.elsewhere:
             notes.append(f"{found.elsewhere} in other languages")
         if found.limited:
             notes.append("Too many matches, not all are listed")
         self.extra.setText("   ".join(notes))
         self._fill(mode)
-        self.list.setVisible(mode == "usages" or count > 1)
-        self._resize()
+        self.list.setVisible(mode == "references" or count > 1)
+        self._divide()
         first = next((i for i in range(self.list.count()) if self._entry(i)[0] != "file"), -1)
-        if row < 0 and mode == "usages":
+        if row < 0 and mode == "references":
             # start with a place that needs a look, if there is one
             row = next(
                 (
                     i
                     for i in range(self.list.count())
-                    if self._entry(i)[0] == "usage" and self._entry(i)[1][1] == "warn"
+                    if self._entry(i)[0] == "reference" and self._entry(i)[1][1] == "warn"
                 ),
                 first,
             )
@@ -536,8 +730,8 @@ class PeekPopup(Panel):
             for button in (self.go_button, self.editor_button):
                 button.setEnabled(False)
             self.message.setText(
-                f"No usage of {found.name} was found."
-                if mode == "usages"
+                f"No reference to {found.name} was found."
+                if mode == "references"
                 else f"{found.name} is not declared in {self.tools.repository_name()}.\n"
                 "It probably comes from a library."
             )
@@ -556,26 +750,26 @@ class PeekPopup(Panel):
                 words = d.signature.split("\n")
                 text = next((s for s in words if self.found.name in s), words[0]).strip()
                 at = max(0, text.find(self.found.name))
-                shown = Usage(d.path, d.line, at, len(self.found.name), text)
+                shown = Reference(d.path, d.line, at, len(self.found.name), text)
                 tone = "error" if d.removed else "signal" if d.definition else "dim"
                 self._add_file(d.path, sum(o.path == d.path for o in self.found.declarations))
                 self._add("declaration", (kind_icon(d.kind), tone, shown), d)
         else:
-            usages = self._usages()
+            references = self._references()
             untouched = set(self.found.untouched)
             counts: dict[str, int] = {}
-            for usage in usages:
-                counts[usage.path] = counts.get(usage.path, 0) + 1
-            for usage in usages:
-                self._add_file(usage.path, counts[usage.path])
+            for reference in references:
+                counts[reference.path] = counts.get(reference.path, 0) + 1
+            for reference in references:
+                self._add_file(reference.path, counts[reference.path])
                 look = (
-                    ("declaration", "warn" if usage in untouched else "signal")
-                    if usage.declaration
+                    ("declaration", "warn" if reference in untouched else "signal")
+                    if reference.declaration
                     else ("check-circle", "ok")
-                    if usage.changed
+                    if reference.changed
                     else ("ring", "warn")
                 )
-                self._add("usage", (*look, usage), usage)
+                self._add("reference", (*look, reference), reference)
         self.list.blockSignals(False)
 
     def _add_file(self, path: str, count: int):
@@ -598,12 +792,12 @@ class PeekPopup(Panel):
         words = {"check-circle": "Changed by the patch", "ring": "Not changed by the patch"}
         if look[:2] == ("declaration", "warn"):
             words["declaration"] = "Declaration, not changed by the patch"
-        where = f" · {source.scope}" if isinstance(source, Usage) and source.scope else ""
+        where = f" · {source.scope}" if isinstance(source, Reference) and source.scope else ""
         item.setToolTip(words.get(look[0], "Declaration") + where)
         self.list.addItem(item)
 
     def current(self):
-        """The selected declaration or usage."""
+        """The selected declaration or reference."""
         item = self.list.currentItem()
         return item.data(ROLE + 1) if item is not None else None
 
@@ -647,7 +841,7 @@ class PeekPopup(Panel):
         row = next((i for i, line in enumerate(self.code.lines) if line.number == entry.line), 0)
         text = self.code.lines[row].text if self.code.lines else ""
         name = self.found.name
-        at = entry.column if isinstance(entry, Usage) else text.find(name)
+        at = entry.column if isinstance(entry, Reference) else text.find(name)
         self.code.goto(row)
         self.code.set_active(row, row + 1)
         if at >= 0:
@@ -674,24 +868,33 @@ class PeekPopup(Panel):
             return
         line = self.code.lines[row]
         path, after = self._shown
-        self.trail.append((self.found, self.mode, self.list.currentRow()))
-        self.untouched_chip.setChecked(False)
-        self.mode = mode
-        self._wait("Searching…")
-        self.tools.search(path, after, line, column, self.show_found, self._failed)
+        self.begin(mode)
+        self.tools.search(path, after, line, column, self.arrived, self._failed)
 
     def _failed(self, text: str):
         """A keyword or another word without a declaration: stay where we were."""
-        self.back()
-        self.extra.setText(text)
+        if self.steps:
+            self._show(self.at)
+            self.extra.setText(text)
+        else:
+            self.show_problem(text)
 
-    def back(self):
-        if self.trail:
-            self.found, self.mode, row = self.trail.pop()
-            self._shown = ("", True)
-            found, mode = self.found, self.mode
-            self.show_found(found)
-            self.show_mode(mode, row)
+    def _menu(self, row: int, column: int, point: QPoint):
+        named = column >= 0 and self.found is not None and self.code.word(row, column) is not None
+        menu = QMenu(self)
+        for icon, text, mode in (
+            ("declaration", "Show declaration\tF12", "declaration"),
+            ("references", "Find references\tShift+F12", "references"),
+        ):
+            action = menu.addAction(icons.icon(icon, "signal"), text)
+            action.setEnabled(named)
+            action.triggered.connect(partial(self._asked, mode, row, column))
+        menu.addSeparator()
+        action = menu.addAction(icons.icon("copy"), "Copy\tCtrl+C")
+        action.setEnabled(self.code.textCursor().hasSelection())
+        action.triggered.connect(self.code.copy)
+        menu.exec(point)
+        menu.deleteLater()
 
     def go(self):
         entry = self.current()
@@ -699,7 +902,7 @@ class PeekPopup(Panel):
             return
         after = self.found.after and not getattr(entry, "removed", False)
         name = self.found.name
-        column = entry.column if isinstance(entry, Usage) else -1
+        column = entry.column if isinstance(entry, Reference) else -1
         self.close()
         if self.tools.can_show(entry.path, after):
             self.tools.show_place(entry.path, entry.line, after, column, name)
@@ -714,15 +917,49 @@ class PeekPopup(Panel):
 
     # window
 
-    def _resize(self):
-        wide = self.list.isVisibleTo(self)
-        size = self.SIZE if wide else self.SMALL
-        self.place(self._area, size, 80)
-        if wide:
-            self.body.setSizes([self.width() * 2 // 5, self.width() * 3 // 5])
+    def _take_place(self):
+        """Where the user left it, otherwise large and in the middle of the main window."""
+        saved = self.tools.place()
+        if saved:
+            left, top, width, height, self._list_width = saved
+            area = QRect(left, top, width, height)
+            screen = QGuiApplication.screenAt(area.center()) or QGuiApplication.primaryScreen()
+            if screen:
+                area.setSize(area.size().boundedTo(screen.availableGeometry().size()))
+            area = reachable(area)
+        else:
+            owner = self.parentWidget().window()
+            screen = owner.screen()
+            room = owner.frameGeometry()
+            if screen and room.intersects(screen.availableGeometry()):
+                room = room.intersected(screen.availableGeometry())
+            size = QSize(room.width() * 88 // 100, room.height() * 82 // 100)
+            area = QRect(QPoint(0, 0), size.boundedTo(self.LARGEST).expandedTo(self.SMALLEST))
+            area.moveCenter(room.center())
+            self._list_width = min(self.LIST_WIDTH, area.width() * 36 // 100)
+        self.placed = False
+        self.setGeometry(area)
+        self._divide()
+
+    def _divided(self, *_):
+        self._list_width = self.body.sizes()[0]
+        self.placed = True
+
+    def _divide(self):
+        """The list keeps its width, the code gets the rest."""
+        if self.list.isVisibleTo(self):
+            room = self.width() - 2 * self.RIM
+            wide = max(200, min(self._list_width, room - 240))
+            self.body.setSizes([wide, room - wide])
 
     def closeEvent(self, event):
         self._timer.stop()
+        self._leave()
+        if self.placed:
+            area = self.geometry()
+            self.tools.keep_place(
+                [area.left(), area.top(), area.width(), area.height(), self._list_width]
+            )
         self.tools.closed()
         super().closeEvent(event)
 
@@ -733,6 +970,14 @@ class PeekPopup(Panel):
                 return True
             if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 self.go()
+                return True
+        if event.type() == QEvent.Type.MouseButtonPress:
+            # the side buttons of a mouse
+            if event.button() == Qt.MouseButton.BackButton:
+                self.back()
+                return True
+            if event.button() == Qt.MouseButton.ForwardButton:
+                self.forward()
                 return True
         return super().eventFilter(watched, event)
 

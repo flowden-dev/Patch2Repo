@@ -20,7 +20,7 @@ def test_multiline_syntax_and_non_bmp_characters():
     assert any(line.syntax for line in result.left)
     assert utf16_length("😀") == 2
     for line in result.right:
-        assert all(span.start + span.length <= utf16_length(line.text) for span in line.syntax)
+        assert all(span[0] + span[1] <= utf16_length(line.text) for span in line.syntax)
 
 
 def test_binary_and_large_files_are_labeled_without_fake_text_diff():

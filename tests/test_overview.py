@@ -181,15 +181,15 @@ def test_first_last_markers_remain_inside_track_and_clickable(qtbot, view, heigh
 def test_cached_markers_clear_on_resize_file_change_and_clear(qtbot, view):
     rail = view.left.overview
     rail.grab()
-    first = rail._paint_markers
+    first = rail._strip
     assert first
     view.left.verticalScrollBar().setValue(200)
     rail.grab()
-    assert rail._paint_markers is first
+    assert rail._strip is first
     view.resize(1000, 700)
     qtbot.wait(20)
     rail.grab()
-    assert rail._paint_markers != first
+    assert rail._strip != first
     view.clear("No repository check")
     assert not rail.isEnabled()
     assert rail.data == OverviewData()

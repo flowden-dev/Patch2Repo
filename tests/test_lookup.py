@@ -65,13 +65,13 @@ def test_forgotten_caller_is_marked(workspace):
     found = workspace.find(place("src/hub.cpp", "Hub::record", "record"))
     assert [(u.path, u.line, u.changed) for u in found.untouched] == [("src/main.cpp", 5, False)]
     assert found.untouched[0].scope == "main"
-    assert {u.path for u in found.usages if u.declaration} == {"src/hub.hpp", "src/hub.cpp"}
+    assert {u.path for u in found.references if u.declaration} == {"src/hub.hpp", "src/hub.cpp"}
     assert found.in_text == 1
     assert not found.limited
     # neither another language nor ignored files belong to it
     assert found.elsewhere == 1
     assert not [d for d in found.declarations if d.path.endswith(".py")]
-    assert not [u for u in found.usages if u.path.startswith("ignored/")]
+    assert not [u for u in found.references if u.path.startswith("ignored/")]
 
 
 def test_header_that_the_patch_forgets(repo, engine, workspace):
@@ -95,7 +95,7 @@ def test_member_of_the_right_class_wins(workspace):
 def test_local_names_stay_local(workspace):
     found = workspace.find(place("src/hub.cpp", "count += value", "value"))
     assert found.declarations[0].kind == "parameter"
-    assert [(u.path, u.line) for u in found.usages] == [("src/hub.cpp", 3), ("src/hub.cpp", 4)]
+    assert [(u.path, u.line) for u in found.references] == [("src/hub.cpp", 3), ("src/hub.cpp", 4)]
 
 
 def test_words_without_a_declaration(workspace):
@@ -131,10 +131,10 @@ def test_unicode_paths_and_untracked_files_are_searched(workspace, repo):
 def test_limits_are_reported(workspace, repo, monkeypatch):
     calls = "void many(Hub& h) {\n" + "    h.record(1);\n" * 60 + "}\n"
     (repo / "src" / "many.cpp").write_text(calls)
-    monkeypatch.setattr(lookup, "MAX_USAGES", 20)
+    monkeypatch.setattr(lookup, "MAX_REFERENCES", 20)
     found = workspace.find(place("src/hub.cpp", "Hub::record", "record"))
     assert found.limited
-    assert len(found.usages) == 20
+    assert len(found.references) == 20
 
 
 def test_a_search_can_be_cancelled(workspace):

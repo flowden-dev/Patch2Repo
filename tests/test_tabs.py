@@ -692,6 +692,8 @@ def test_writes_wait_for_other_jobs_on_the_same_repository(tmp_path):
         ([tab(("read", root))], "write", root, False),
         ([tab(("read", str(tmp_path / "x")))], "write", root, True),
         ([tab(("scan", ""))], "write", root, False),
+        ([tab(("write", root))], "write", root, False),
+        ([tab(("write", str(tmp_path / "x")))], "write", root, True),
         ([tab(("write", root))], "scan", "", False),
         ([tab(("write", root))], "read", root, False),
         ([tab(("write", str(tmp_path / "x")))], "read", root, True),
@@ -743,7 +745,7 @@ def test_about_and_shortcuts_need_no_close_button(qtbot, tmp_path, repo, patch):
     qtbot.addWidget(settings)
     assert settings.pages.count() == 4
     assert settings.pages.tabText(settings.pages.currentIndex()) == "System"
-    assert any(b.text().strip() == "Open data folder" for b in settings.findChildren(QPushButton))
+    assert any(b.text().strip() == "Open folder" for b in settings.findChildren(QPushButton))
     menu = [a.text() for a in window.menu_button.menu().actions()]
     assert "About" in menu
     assert not any("Patch to Repo" in text for text in menu)

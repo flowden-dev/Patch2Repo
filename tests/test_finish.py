@@ -242,7 +242,7 @@ def test_history_searches_undoes_and_opens(qtbot, tmp_path, repo):
     dialog = HistoryDialog(window)
     qtbot.addWidget(dialog)
     dialog.show()
-    qtbot.waitUntil(lambda: dialog._job is None, timeout=10000)
+    qtbot.waitUntil(lambda: not dialog.busy(), timeout=10000)
     assert dialog.list.topLevelItemCount() == 1
     dialog.search.setText("nothing like this")
     assert dialog.current() is None
@@ -252,7 +252,7 @@ def test_history_searches_undoes_and_opens(qtbot, tmp_path, repo):
     assert dialog.undo_button.isEnabled()
     qtbot.mouseClick(dialog.undo_button, LEFT)
     qtbot.waitUntil(lambda: window.store.history()[0].undone, timeout=10000)
-    qtbot.waitUntil(lambda: window.idle() and dialog._job is None, timeout=10000)
+    qtbot.waitUntil(lambda: window.idle() and not dialog.busy(), timeout=10000)
     assert not run(repo, "status", "--porcelain")
     assert not dialog.undo_button.isEnabled()
     qtbot.mouseClick(dialog.open_button, LEFT)
@@ -273,7 +273,7 @@ def test_history_finds_a_commit_from_another_program(qtbot, tmp_path, repo, patc
     qtbot.addWidget(dialog)
     dialog.show()
     qtbot.waitUntil(lambda: bool(window.store.history()[0].commit_id), timeout=10000)
-    qtbot.waitUntil(lambda: dialog._job is None, timeout=10000)
+    qtbot.waitUntil(lambda: not dialog.busy(), timeout=10000)
     assert window.store.history()[0].subject == "From another program"
     assert not dialog.undo_button.isEnabled()
     dialog._copy()
@@ -287,7 +287,7 @@ def test_history_undo_keeps_an_open_tab_in_step(qtbot, tmp_path, repo, patch):
     dialog = HistoryDialog(window)
     qtbot.addWidget(dialog)
     dialog.show()
-    qtbot.waitUntil(lambda: dialog._job is None, timeout=10000)
+    qtbot.waitUntil(lambda: not dialog.busy(), timeout=10000)
     dialog._undo()
     qtbot.waitUntil(lambda: not tab._applied and window.idle(), timeout=10000)
     assert not run(repo, "status", "--porcelain")
@@ -319,7 +319,7 @@ def test_every_shortcut_is_unique_and_in_the_window(qtbot, tmp_path, repo, patch
     }
     listed |= {step[-1] for step in window.shortcut_steps()}
     text = str(listed) + str(window.shortcut_steps())
-    for name in ("declaration", "usages", "remark", "copy_remarks", "cleanup", "agent"):
+    for name in ("declaration", "references", "remark", "copy_remarks", "cleanup", "agent"):
         assert KEYS[name] in listed, name
     for name in ("through", "undo", "finish", "history"):
         assert KEYS[name] in text, name

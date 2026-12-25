@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left, bisect_right
-from functools import partial
+from functools import lru_cache, partial
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -12,10 +12,9 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QPainter,
-    QSyntaxHighlighter,
     QTextCharFormat,
     QTextCursor,
-    QTextFormat,
+    QTextLayout,
     QTextOption,
 )
 from PySide6.QtWidgets import (
@@ -46,27 +45,14 @@ SCOPE_ICONS = {
 }
 
 
-class Highlighter(QSyntaxHighlighter):
-    def __init__(self, editor):
-        super().__init__(editor.document())
-        self.editor = editor
-        self.formats: dict[tuple, QTextCharFormat] = {}
-
-    def highlightBlock(self, text):
-        row = self.currentBlock().blockNumber()
-        if row >= len(self.editor.lines):
-            return
-        for span in self.editor.lines[row].syntax:
-            key = (span.color, span.bold, span.italic)
-            fmt = self.formats.get(key)
-            if fmt is None:
-                fmt = QTextCharFormat()
-                fmt.setForeground(QColor(span.color))
-                if span.bold:
-                    fmt.setFontWeight(QFont.Weight.Bold)
-                fmt.setFontItalic(span.italic)
-                self.formats[key] = fmt
-            self.setFormat(span.start, span.length, fmt)
+@lru_cache(maxsize=512)
+def _look(color: str, bold: bool, italic: bool) -> QTextCharFormat:
+    look = QTextCharFormat()
+    look.setForeground(QColor(color))
+    if bold:
+        look.setFontWeight(QFont.Weight.Bold)
+    look.setFontItalic(italic)
+    return look
 
 
 class Gutter(QWidget):
@@ -92,14 +78,24 @@ class Gutter(QWidget):
 
 
 class CodeEditor(QPlainTextEdit):
+    """Code with line numbers. Colors are only worked out for the lines on screen."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.lines: tuple[Line, ...] = ()
         self.active = (-1, -1)
-        self._backgrounds: list[QTextEdit.ExtraSelection] = []
         self._words: list[QTextEdit.ExtraSelection] = []
+        # one flag per line: its text has its colors
+        self._colored = bytearray()
+        self._loading = False
+        self._fills = {
+            "added": (QBrush(QColor(C.ADDED_SOFT)), QBrush(QColor(C.ADDED_STRONG))),
+            "removed": (QBrush(QColor(C.REMOVED_SOFT)), QBrush(QColor(C.REMOVED_STRONG))),
+            "gap": (QBrush(QColor(C.GAP), Qt.BrushStyle.BDiagPattern), None),
+        }
         self.code_family = MONO_FAMILY
         self.setReadOnly(True)
+        self.setUndoRedoEnabled(False)
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.setFrameShape(QPlainTextEdit.Shape.NoFrame)
         self.setTabStopDistance(32)
@@ -108,7 +104,6 @@ class CodeEditor(QPlainTextEdit):
         self.setVerticalScrollBar(self.overview)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        self.highlighter = Highlighter(self)
         self.blockCountChanged.connect(self.update_gutter_width)
         self.updateRequest.connect(self.update_gutter)
         self.set_code_font(11)
@@ -139,10 +134,13 @@ class CodeEditor(QPlainTextEdit):
         return 26 + self.fontMetrics().horizontalAdvance("9") * max(3, len(str(len(self.lines))))
 
     def update_gutter_width(self, *_):
-        self.setViewportMargins(self.gutter_width(), 0, 0, 0)
+        width = self.gutter_width()
+        if not self._loading and self.viewportMargins().left() != width:
+            self.setViewportMargins(width, 0, 0, 0)
 
     def update_gutter(self, rect, dy):
-        self.overview.update()
+        if self._loading:
+            return
         if dy:
             self.gutter.scroll(0, dy)
         else:
@@ -154,6 +152,48 @@ class CodeEditor(QPlainTextEdit):
         super().resizeEvent(event)
         area = self.viewport().geometry()
         self.gutter.setGeometry(QRect(0, area.top(), self.gutter_width(), area.height()))
+
+    def paintEvent(self, event):
+        area = event.rect()
+        painter = QPainter(self.viewport())
+        width, shift = self.viewport().width(), self.contentOffset()
+        block = self.firstVisibleBlock()
+        top = self.blockBoundingGeometry(block).translated(shift).top()
+        while block.isValid() and top <= area.bottom():
+            row = block.blockNumber()
+            if row >= len(self.lines):
+                break
+            if not self._colored[row]:
+                self._color(block, row)
+            height = self.blockBoundingRect(block).height()
+            line = self.lines[row]
+            fill = self._fills.get(line.kind)
+            if fill is not None and top + height >= area.top():
+                painter.fillRect(QRectF(0, top, width, height), fill[0])
+                if line.emphasis:
+                    drawn = block.layout().lineAt(0)
+                    for start, length in line.emphasis:
+                        left = drawn.cursorToX(start)[0]
+                        right = drawn.cursorToX(start + length)[0]
+                        painter.fillRect(
+                            QRectF(shift.x() + left, top, right - left, height), fill[1]
+                        )
+            top += height
+            block = block.next()
+        painter.end()
+        super().paintEvent(event)
+
+    def _color(self, block, row: int):
+        self._colored[row] = 1
+        ranges = []
+        for start, length, *look in self.lines[row].syntax:
+            part = QTextLayout.FormatRange()
+            part.start, part.length, part.format = start, length, _look(*look)
+            ranges.append(part)
+        layout = block.layout()
+        if ranges or layout.formats():
+            layout.setFormats(ranges)
+            layout.clearLayout()
 
     def paint_gutter(self, event):
         painter = QPainter(self.gutter)
@@ -211,7 +251,7 @@ class CodeEditor(QPlainTextEdit):
     def show_words(self, words: list):
         if words or self._words:
             self._words = words
-            self.setExtraSelections([*self._backgrounds, *words])
+            self.setExtraSelections(words)
 
     def set_active(self, start: int, end: int):
         if (start, end) != self.active:
@@ -220,42 +260,30 @@ class CodeEditor(QPlainTextEdit):
 
     def set_lines(self, lines: tuple[Line, ...]):
         self.setUpdatesEnabled(False)
+        self._loading = True
         try:
             self.lines = lines
             self.active = (-1, -1)
+            self._colored = bytearray(len(lines))
+            if self._words:
+                self._words = []
+                self.setExtraSelections([])
             self.setPlainText("\n".join(line.text for line in lines))
-            selections = []
-            backgrounds = {
-                "added": QBrush(QColor(C.ADDED_SOFT)),
-                "removed": QBrush(QColor(C.REMOVED_SOFT)),
-                "gap": QBrush(QColor(C.GAP), Qt.BrushStyle.BDiagPattern),
-            }
-            for i, line in enumerate(lines):
-                block = self.document().findBlockByNumber(i)
-                if line.kind in backgrounds:
-                    selection = QTextEdit.ExtraSelection()
-                    selection.cursor = QTextCursor(block)
-                    selection.format.setBackground(backgrounds[line.kind])
-                    selection.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
-                    selections.append(selection)
-                for start, length in line.emphasis:
-                    selection = QTextEdit.ExtraSelection()
-                    selection.cursor = QTextCursor(block)
-                    selection.cursor.setPosition(block.position() + start)
-                    selection.cursor.setPosition(
-                        block.position() + start + length, QTextCursor.MoveMode.KeepAnchor
-                    )
-                    selection.format.setBackground(
-                        QColor(C.ADDED_STRONG if line.kind == "added" else C.REMOVED_STRONG)
-                    )
-                    selections.append(selection)
-            self._backgrounds, self._words = selections, []
-            self.setExtraSelections(selections)
-            self.highlighter.rehighlight()
-            self.update_gutter_width()
+            self._measure()
         finally:
+            self._loading = False
+            self.update_gutter_width()
             self.setUpdatesEnabled(True)
         self.gutter.update()
+
+    def _measure(self):
+        """Lay out the longest line, so the horizontal scroll bar knows its range."""
+        if self.lines:
+            longest = max(
+                range(len(self.lines)),
+                key=lambda i: len(self.lines[i].text) + 3 * self.lines[i].text.count("\t"),
+            )
+            self.blockBoundingRect(self.document().findBlockByNumber(longest))
 
     def overview_row(self) -> int:
         return self.textCursor().blockNumber()
@@ -591,14 +619,15 @@ class DiffView(QWidget):
         self.added_count.setObjectName("addedCount")
         self.change_count = QLabel()
         self.change_count.setObjectName("changeCount")
-        self.summary = QWidget()
+        self.summary = QWidget(self)
         summary_layout = QHBoxLayout(self.summary)
         summary_layout.setContentsMargins(0, 0, 0, 0)
         summary_layout.setSpacing(6)
         for label in (self.change_count, self.removed_count, self.added_count):
             summary_layout.addWidget(label)
         layout.addWidget(self.summary)
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.panes = QStackedWidget(self)
+        splitter = QSplitter(Qt.Orientation.Horizontal, self.panes)
         splitter.setHandleWidth(1)
         self.left, self.right = CompareEditor(), CompareEditor()
         self.scope_bars = (ScopeBar(), ScopeBar())
@@ -612,25 +641,25 @@ class DiffView(QWidget):
             (self.right, self.new_label, C.ADDED, self.scope_bars[1]),
         ):
             pane = QWidget()
+            splitter.addWidget(pane)
             column = QVBoxLayout(pane)
             column.setContentsMargins(0, 0, 0, 0)
             column.setSpacing(0)
             label.setObjectName("paneTitle")
-            header = QWidget()
+            header = QWidget(pane)
             header.setObjectName("paneHeader")
             row = QHBoxLayout(header)
             row.setContentsMargins(10, 0, 10, 0)
             row.setSpacing(0)
             swatch = QLabel()
             swatch.setFixedSize(8, 8)
-            swatch.setStyleSheet(f"background: {color}; border-radius: 2px;")
+            swatch.setObjectName("swatchNew" if color == C.ADDED else "swatchOld")
             row.addWidget(swatch)
             row.addWidget(label)
             row.addSpacing(8)
             row.addWidget(bar, 1)
             column.addWidget(header)
             column.addWidget(editor, 1)
-            splitter.addWidget(pane)
             after = editor is self.right
             bar.picked.connect(partial(self.show_line, after=after, mark=False))
             editor.pointed.connect(partial(self.pointed.emit, after))
@@ -641,10 +670,9 @@ class DiffView(QWidget):
             editor.overview.setAccessibleName(f"{editor.accessibleName()} change overview")
             editor.overview.row_requested.connect(partial(self._overview_jump, editor))
         splitter.setSizes([600, 600])
-        self.panes = QStackedWidget()
         self.panes.addWidget(splitter)
-        self.placeholder = QWidget()
-        self.placeholder.setStyleSheet(f"background: {C.CODE};")
+        self.placeholder = QWidget(self.panes)
+        self.placeholder.setObjectName("placeholder")
         column = QVBoxLayout(self.placeholder)
         column.addStretch()
         self.placeholder_icon = QLabel()
@@ -671,6 +699,10 @@ class DiffView(QWidget):
         self._scope_timer.setSingleShot(True)
         self._scope_timer.setInterval(15)
         self._scope_timer.timeout.connect(self._update_scopes)
+        self._hold = QTimer(self)
+        self._hold.setSingleShot(True)
+        self._hold.setInterval(150)
+        self._hold.timeout.connect(self._release)
         for a, b in ((self.left, self.right), (self.right, self.left)):
             a.verticalScrollBar().valueChanged.connect(partial(self._sync, b.verticalScrollBar()))
             a.horizontalScrollBar().valueChanged.connect(
@@ -683,25 +715,25 @@ class DiffView(QWidget):
         self._stale = False
 
     def _build_formatted(self) -> QWidget:
-        page = QWidget()
+        page = QWidget(self.panes)
         column = QVBoxLayout(page)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
-        header = QWidget()
+        header = QWidget(page)
         header.setObjectName("paneHeader")
         row = QHBoxLayout(header)
         row.setContentsMargins(0, 0, OVERVIEW_WIDTH, 0)
         row.setSpacing(0)
         self.formatted_labels = []
         for text, color in (("Current file", C.REMOVED), ("After patch", C.ADDED)):
-            side = QWidget()
+            side = QWidget(header)
             side.setObjectName("paneSide")
             inner = QHBoxLayout(side)
             inner.setContentsMargins(10, 0, 10, 0)
             inner.setSpacing(0)
             swatch = QLabel()
             swatch.setFixedSize(8, 8)
-            swatch.setStyleSheet(f"background: {color}; border-radius: 2px;")
+            swatch.setObjectName("swatchNew" if color == C.ADDED else "swatchOld")
             label = QLabel(text)
             label.setObjectName("paneTitle")
             inner.addWidget(swatch)
@@ -709,7 +741,7 @@ class DiffView(QWidget):
             row.addWidget(side, 1)
             self.formatted_labels.append(side)
         column.addWidget(header)
-        self.formatted = FormattedView()
+        self.formatted = FormattedView(page)
         self.formatted.setAccessibleName("Formatted comparison")
         self.formatted.change_requested.connect(self._formatted_jump)
         column.addWidget(self.formatted, 1)
@@ -949,6 +981,8 @@ class DiffView(QWidget):
             self._jump_to(self.change_index)
         else:
             self._update_change_count()
+        if not empty and not self.updatesEnabled():
+            self._release()
 
     def _update_change_count(self):
         total = len(self.changes)
@@ -975,8 +1009,17 @@ class DiffView(QWidget):
             self.visited.emit(self.change_index)
         self.moved.emit()
 
-    def clear(self, message: str):
+    def clear(self, message: str, keep_picture: bool = False):
+        """Empty both sides. With `keep_picture` the old code stays on screen for a moment, so
+        a comparison that is ready soon replaces it without a flash."""
+        if keep_picture and self.isVisible():
+            self.setUpdatesEnabled(False)
+            self._hold.start()
         self.show_render(Rendered((), (), (), message))
+
+    def _release(self):
+        self._hold.stop()
+        self.setUpdatesEnabled(True)
 
     def at_edge(self, direction: int) -> bool:
         """True when moving further would leave this file's changes."""
@@ -1062,8 +1105,8 @@ class SourceEditor(CodeEditor):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.filename = ""
-        self._coloring = False
         self.setReadOnly(False)
+        self.setUndoRedoEnabled(True)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(250)
@@ -1087,14 +1130,11 @@ class SourceEditor(CodeEditor):
         self.document().setModified(False)
 
     def _changed(self):
-        if self._coloring:
-            return
-        old = self.lines
         count = self.blockCount()
-        if count != len(old):
-            self.lines = tuple(
-                Line("", i + 1, syntax=old[i].syntax if i < len(old) else ()) for i in range(count)
-            )
+        if count != len(self.lines):
+            # every line keeps the colors it has until the timer looks at the text again
+            self.lines = tuple(Line("", i + 1) for i in range(count))
+            self._colored = bytearray(b"\1" * count)
             self.update_gutter_width()
             self.gutter.update()
         self._timer.start()
@@ -1106,9 +1146,6 @@ class SourceEditor(CodeEditor):
         self.lines = tuple(
             Line("", i + 1, syntax=spans) for i, spans in enumerate(_syntax(text, self.filename))
         )
-        self._coloring = True
-        try:
-            self.highlighter.rehighlight()
-        finally:
-            self._coloring = False
+        self._colored = bytearray(len(self.lines))
+        self.viewport().update()
         self.gutter.update()

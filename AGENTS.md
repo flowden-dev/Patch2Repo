@@ -12,7 +12,7 @@ Required invariants:
 - The update check changes no branch, index or file. It is on by default and off per repository
 - Never partially apply or auto-reverse. Undo runs only on a user action, only from the recovery
   copy, and only while every file is as the apply left it and nothing was committed or staged
-- Looking up names only reads. Stop it before a write to the repository (`stop_code_tools`)
+- Looking up names only reads. Stop it before files of the repository change (`stop_code_tools`)
 - Removing comments must leave exactly the same code; when in doubt the comment stays
 - Messages for an agent only go to the clipboard. Paths in them are relative to the repository, and
   the home folder of the user is replaced
@@ -39,6 +39,8 @@ Required invariants:
   that `sources.py` and `notes.py` read; keep reading reports from its published versions
 - Formatted Markdown never hides a source change, loads nothing remote and is never written back
 - Render jobs never block controls; stale results are dropped
+- The UI thread does not wait for Git, the disk or a comparison: use jobs, `helpers.py` and the `writer`.
+  Everything must also work when no helper process can be started
 - Closing cancels reads through `cancel.py`; work that writes always finishes first (`vital`)
 
 Run `python -m ruff check .`, `python -m ruff format --check .`, and

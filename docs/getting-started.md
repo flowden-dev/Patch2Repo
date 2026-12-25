@@ -21,18 +21,18 @@ Open **Settings** (the sliders icon at the top right) and go to **Commit**. Ever
 
 | Switch | What it does for you |
 | --- | --- |
-| Confirm when all files are reviewed | Ticks the review box after the last change |
-| Commit after apply | Commits with the message that came with the patch |
-| Push after commit | Pushes the branch. Also turns on the commit |
-| Close when done | Closes each patch once it is committed and pushed, then the window |
+| Tick the review box for me when I have seen all changes | You don't have to confirm the review yourself |
+| Commit right after applying the patch | Uses the message that came with the patch |
+| Push right after the commit | Also turns on the switch above |
+| Close the tab when the patch is committed and pushed | The window closes with the last tab |
 
 The main button now reads **Apply, commit and push**. The arrow next to it opens the same switches. A change there stays until you change it back.
 
-If the button says **Apply patch**, one click will not commit anything. Turn on **Commit after apply**, or check that the **Commit** tab has a message.
+If the button says **Apply patch**, one click will not commit anything. Turn on **Commit right after applying the patch**, or check that the **Commit** tab has a message.
 
 A push needs a branch that is already on the server. Publish a new branch once from your Git client or with `git push -u origin <branch>`.
 
-If you would rather check the commit before it leaves your computer, leave **Push after commit** off. The main button then changes to **Push** after the commit.
+If you would rather check the commit before it leaves your computer, leave **Push right after the commit** off. The main button then changes to **Push** after the commit.
 
 ### Repositories you commit in Visual Studio
 
@@ -41,7 +41,7 @@ If you commit and push some repositories in Visual Studio or another Git program
 - In these repositories the main button reads **Apply patch** and only changes the files. The commit message is copied, and **Copy commit message** copies it again.
 - For a small change you don't want to open Visual Studio for, click **Apply, commit, push** beside it or press <kbd>Alt</kbd>+<kbd>Enter</kbd>. This patch then goes all the way with its commit message. The setting does not change.
 - All other repositories follow the switches above. One ZIP can contain both kinds, and **Apply all** treats each one correctly.
-- Leave the window open while you commit. Patch2Repo notices your commit and push, and with **Close when done** on, the tab closes by itself.
+- Leave the window open while you commit. Patch2Repo notices your commit and push, and with **Close the tab when the patch is committed and pushed** on, the tab closes by itself.
 
 ![The bottom bar with Apply patch, Apply, commit, push and Close](images/once.png)
 
@@ -85,7 +85,7 @@ The bar at the bottom of the window shows what is running and which step comes n
 
 ![A push is running: the main button and the bar at the bottom show it](images/push.png)
 
-With **Close when done** on, the patch closes after the push. It stays open if something went wrong or if its report has a required to-do, such as a database script to run. The to-do list then opens by itself. Read it and click **Close** right beside the main button, or press <kbd>Ctrl</kbd>+<kbd>Q</kbd>.
+With **Close the tab when the patch is committed and pushed** on, the patch closes after the push. It stays open if something went wrong or if its report has a required to-do, such as a database script to run. The to-do list then opens by itself. Read it and click **Close** right beside the main button, or press <kbd>Ctrl</kbd>+<kbd>Q</kbd>.
 
 ![After the last step the to-do list is in front and the Close button is green](images/todo.png)
 

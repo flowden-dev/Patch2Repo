@@ -65,7 +65,7 @@ flowchart LR
 | `engine.py` | Checks, sandbox preview, repository detection, guarded apply, commit and push |
 | `notes.py` | Delivery report and format-patch commit message parsing |
 | `symbols.py` | Scopes and declarations of one source file, without a compiler |
-| `lookup.py` | Declarations and usages in the repository with the patch on top |
+| `lookup.py` | Declarations and references in the repository with the patch on top |
 | `cleanup.py` | Finds and removes the comments a patch adds |
 | `feedback.py` | Review comments and the messages for the author of a patch |
 | `storage.py` | SQLite preferences/history, legacy import, recovery data |
@@ -73,22 +73,24 @@ flowchart LR
 | `desktop.py` | Title bars, Explorer reveal, editor detection and commands |
 | `visualstudio.py` | Opens a file at a line in a running Visual Studio |
 | `diff.py` | Bounded diff alignment and syntax spans |
+| `comparison.py` | One file ready to be shown: diff, colors, outline or formatted Markdown |
+| `helpers.py` | Helper processes for comparisons |
 | `markdown.py` | Markdown to aligned blocks, cleaned HTML and change runs |
 | `formatted.py` | View for formatted comparisons and the edit preview |
 | `theme.py`, `icons.py` | Palette, bundled fonts, style sheet, SVG icon engine |
 | `widgets.py` | Code editor, gutters, synchronized diff panes |
 | `overview.py` | Integrated change scrollbars, cached markers and count rendering |
 | `components.py` | Status banner, scan strip, repository picker, file checklist, tool palette, notes and commit views |
-| `peek.py` | Popups on top of the code: hover card, declarations, usages, comments |
+| `peek.py` | Windows on top of the code: hover card, declarations, references, comments |
 | `codetools.py` | Connects a comparison with name lookups and review comments |
 | `dialogs.py` | Settings, About, keyboard shortcuts, new comments and problem dialogs |
 | `history.py` | The list of applied patches |
-| `jobs.py` | A cancellable background job |
+| `jobs.py` | A cancellable background job, and the thread that saves preferences |
 | `review.py` | One patch tab: background jobs, review state, apply, commit and push |
 | `window.py` | Patch tabs, job coordination between tabs, batch actions, settings |
 | `app.py` | Arguments, startup, styling and single-instance handoff |
 
-`patch`, `binary`, `git`, `engine`, `notes`, `sources`, `storage`, `diff`, `markdown`, `symbols`, `lookup`, `cleanup`, `feedback` and `visualstudio` import no Qt widgets.
+`patch`, `binary`, `git`, `engine`, `notes`, `sources`, `storage`, `diff`, `markdown`, `symbols`, `lookup`, `cleanup`, `feedback`, `comparison`, `helpers` and `visualstudio` import no Qt widgets.
 
 Preference connections commit or roll back within a scope and close immediately.
 Related settings are committed together; live UI settings change only after the
@@ -103,12 +105,13 @@ may run next to the jobs of other tabs:
 
 | Job | Waits while another tab runs |
 | --- | --- |
-| Write (apply, commit, push) | Any write, any scan, or any job on the same repository |
+| Write (apply, commit, push) | Any scan, or any job on the same repository |
 | Scan of all saved repositories | Any write |
 | Check of one repository | A write to that repository |
 | Draft parsing | Nothing |
 
-A waiting job starts as soon as the blocking job finishes. Window-wide jobs (Git
+A commit and a push change no files, so meanwhile the tab can still be read, and names can be looked up
+(`files=False`). A waiting job starts as soon as the blocking job finishes. Window-wide jobs (Git
 discovery, saving settings, Explorer integration) pause all tab jobs.
 
 After a tab writes to a repository, every other tab with a review of that
@@ -141,7 +144,7 @@ on each other in order.
 Without the update, `_held` carries the reason and stops the chain after the apply, or before
 the push when only the commit was asked for.
 
-## Names and usages
+## Names and references
 
 `symbols.CodeFile` masks comments and text with spaces of the same length, so every offset stays
 valid, and finds scopes with one pass over the braces, or the indentation in Python. A name is
@@ -156,8 +159,11 @@ included headers and distance. A local name stays inside its function.
 
 `CodeTools.run` starts these questions as render-like jobs: they never block a control, and a
 newer question for the same slot cancels the older one. `MainWindow.stop_code_tools` ends them in
-every tab of a repository before something writes to it, because an open file cannot be replaced on
+every tab of a repository before something changes its files, because an open file cannot be replaced on
 Windows.
+
+`PeekPopup` keeps the names that were looked up in a patch as steps, like the pages of a browser. A new check
+clears them. Its place is saved in the setting `places`, together with the size of the history.
 
 The scopes for the bar above the code are computed together with the comparison. If that fails,
 the bar stays empty and the comparison is shown.
@@ -223,7 +229,7 @@ prefetched into the eight-entry cache, so F8 across files is usually instant.
 Review progress is per file: a file counts as reviewed when every change block has
 been shown or the user marks it. Progress resets on every check, patch load and
 settings change. Apply needs the acknowledgment box. The user ticks it, or the opt-in
-Confirm when all files are reviewed switch ticks it once every file is marked. Nothing
+switch in Settings, Commit ticks it once every file is marked. Nothing
 is written before the user clicks Apply or presses its shortcut.
 
 Notes are read once when a patch file is opened. A `__README.html` next to the
@@ -292,6 +298,28 @@ pre-apply files. A disk failure or an external edit during Git's final write
 cannot be made fully transactional by a desktop wrapper. No automatic rollback
 is attempted because that could overwrite a newer external edit.
 
+## A window that never waits
+
+Python runs one thread at a time. Comparing and coloring a large file in a thread therefore makes the window
+stutter, no matter how the thread is started. These rules keep it fluent:
+
+- `helpers.py` starts one or two processes with the window. `helpers.compare` sends them the bytes of a file and
+  gets plain tuples in small blocks back. The file on screen goes before work ahead of time (`Turn`). When a
+  helper ends or cannot start, the same function runs in the thread that asked, so nothing depends on them.
+- Editors color only the lines on screen, while painting. The Patch tab gets its text when it is opened.
+- `MainWindow.writer` saves preferences, history and comments in order on one thread. Whoever reads them back in a
+  job calls `settle` first. Closing waits until everything is saved.
+- `engine.together` asks Git independent questions at the same time, because starting a program takes long on
+  Windows. It is only for reads, and errors come in the order of the questions.
+- The history opens empty and is filled by jobs: the entries, the recovery copies of earlier versions, commits
+  from other programs. The files of an entry are read when it is selected.
+- Containers are added to their parent before they are filled. Qt works out the styles of everything
+  inside a widget again whenever the widget gets a new parent.
+- `sys.setswitchinterval` is one millisecond, so a busy thread hands over sooner. Windows would cut less to
+  zero. `shorten_waits` makes it keep such short waits exactly.
+
+The entry point of the packaged app answers `--helper` before it loads Qt.
+
 ## Efficiency
 
 Read touched files and their attribute inputs, not entire repositories. Scan at most four saved repos
@@ -305,8 +333,8 @@ must run for both horizontal and vertical movement. Clamping the shorter pane
 does not feed its value back into the longer pane.
 
 The confirm, commit, push and close options are persisted immediately and roll back on save
-failure. Push needs a commit, so `linked_options` switches the two together. Close when
-done removes a tab only when the patch is committed, its branch has nothing left to push
+failure. Push needs a commit, so `linked_options` switches the two together. The close
+option removes a tab only when the patch is committed, its branch has nothing left to push
 and the tab is idle, and closes the window only when no tabs or loads remain. The last open
 patch of a report with required to-do items stays open to show them.
 

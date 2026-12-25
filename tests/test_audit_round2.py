@@ -361,6 +361,7 @@ def test_check_keeps_history_failure_visible_after_render(
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
     tab.check()
     ready(qtbot, window)
-    assert "history could not be saved" in tab.status_label.text()
+    qtbot.waitUntil(window.idle, timeout=10000)
+    assert "could not be saved" in tab.status_label.text()
     assert "history write failed" in tab.diagnostics.toPlainText()
     assert tab.review.repo.root == repo

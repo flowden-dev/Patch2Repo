@@ -437,7 +437,7 @@ def main():
         store = Store(folder / "settings")
         for repo in (*others[:3], packer, hub_repo, *others[3:]):
             store.remember(repo)
-        store.set("font_size", 10)
+        store.set("font_size", 11)
         window = MainWindow(store, [str(bundle)])
         window.resize(1440, 860)
         window.show()
@@ -521,6 +521,9 @@ def main():
                 )
             dialog = HistoryDialog(window)
             dialog.show()
+            deadline = time.monotonic() + 20
+            while dialog.busy() and time.monotonic() < deadline:
+                QApplication.processEvents()
             save("history.png", dialog)
             dialog.close()
 
@@ -609,13 +612,13 @@ def main():
                 state["step"] = 1.6
             elif step == 1.6:
                 hub.diff.navigate(1)
-                hub.tools.look_up("usages", True, *spot(hub, "pending.push", "push"))
+                hub.tools.look_up("references", True, *spot(hub, "pending.push", "push"))
                 state["step"] = 1.7
             elif step == 1.7:
                 popup = hub.tools.popup
                 if popup.found is None or popup.pages.currentIndex() != 0:
                     return
-                save_popup("usages.png", popup)
+                save_popup("references.png", popup)
                 popup.close()
                 save_comments(hub)
                 save_cleanup(hub)

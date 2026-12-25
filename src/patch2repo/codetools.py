@@ -1,4 +1,4 @@
-"""The code tools of one patch tab: declarations, usages and review comments."""
+"""The code tools of one patch tab: declarations, references and review comments."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .feedback import Remark, dump_remarks, load_remarks, moved, remarks_message
 from .jobs import Job
 from .lookup import Found, Place, Workspace, source_text
 from .peek import HoverCard, PeekPopup, RemarkPopup, RemarksPopup
-from .symbols import chain, family, outline
+from .symbols import chain, family
 
 HOVER_DELAY = 350
 _SPECIAL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\xa0\xad\u200b-\u200f\u2028-\u202e\ufeff]")
@@ -89,7 +89,7 @@ class CodeTools(QObject):
         for slot in list(self._jobs):
             self._drop(slot)
         for job in running:
-            job.wait(400)
+            job.wait(250)
         self.hide_card()
         if self.popup is not None and self.popup.isVisible():
             self.popup.close()
@@ -102,8 +102,8 @@ class CodeTools(QObject):
         self._texts.clear()
 
     def writing(self) -> bool:
-        """Another tab changes files of this repository right now."""
-        return not self.tab.host.may_start(self.tab, "read", self.tab.target())
+        """Files of this repository change right now."""
+        return self.tab.host.changes_files(self.tab.target())
 
     def on_code(self) -> bool:
         """Whether the comparison is in front. Shortcuts from another page only go there."""
@@ -119,6 +119,8 @@ class CodeTools(QObject):
         if review is None or engine is None:
             return None
         if self._workspace is None or self._review is not review:
+            if self.popup is not None and self._review is not review:
+                self.popup.forget()
             self._workspace, self._review = Workspace(engine.git, review), review
             self._texts.clear()
         return self._workspace
@@ -164,7 +166,7 @@ class CodeTools(QObject):
 
     def _hover(self):
         spot, workspace = self._spot, self.workspace()
-        if spot is None or workspace is None or self.tab.busy() or self.writing():
+        if spot is None or workspace is None or self.writing():
             return
         after, row, word = spot
         place = self._place(after, row, word[0])
@@ -188,7 +190,7 @@ class CodeTools(QObject):
         side, line, index = found
         return Place(self._path(side), line, index, side)
 
-    # declarations and usages
+    # declarations and references
 
     def _asked(self, what: str, after: bool, row: int, column: int):
         self.look_up(what, after, row, column)
@@ -221,16 +223,13 @@ class CodeTools(QObject):
         place = self._place(after, row, column)
         if place is None or self.workspace() is None:
             return
-        if self.tab.busy() or self.writing():
+        if self.writing():
             self.tab._status("Wait until the running work is done.", "warn")
             return
-        editor = self.view.right if after else self.view.left
         if self.popup is None:
             self.popup = PeekPopup(self.tab, self)
-        popup = self.popup
-        popup.untouched_chip.setChecked(False)
-        popup.open_at(editor.word_area(row, column), what)
-        self._find(place, popup.show_found, popup.show_problem)
+        self.popup.begin(what)
+        self._find(place, self.popup.arrived, self.popup.show_problem)
 
     def _find(self, place: Place, done, failed):
         workspace = self.workspace()
@@ -295,6 +294,19 @@ class CodeTools(QObject):
         if root:
             self.tab.open_file(Path(root).joinpath(*path.split("/")), line)
 
+    def dress(self, editor):
+        """The font of the comparison, for the window for names."""
+        font, family = self.view.right.font(), self.view.right.code_family
+        if editor.font() != font:
+            editor.set_code_font(font.pointSizeF(), family)
+
+    def place(self) -> tuple[int, ...] | None:
+        """Where the window for names was closed last: left, top, width, height, list width."""
+        return self.tab.host.place("names", 5)
+
+    def keep_place(self, numbers: list[int]):
+        self.tab.host.keep_place("names", numbers)
+
     def closed(self):
         self._drop("find")
         self._drop("lines")
@@ -309,7 +321,7 @@ class CodeTools(QObject):
         named = bool(editor.has_names and column >= 0 and editor.word(row, column))
         for icon, text, what, key in (
             ("declaration", "Show declaration", "declaration", "declaration"),
-            ("usages", "Find usages", "usages", "usages"),
+            ("references", "Find references", "references", "references"),
         ):
             action = menu.addAction(icons.icon(icon, "signal"), f"{text}\t{keys[key]}")
             action.setEnabled(named)
@@ -431,7 +443,7 @@ class CodeTools(QObject):
     def _changed(self):
         self.show_marks()
         digest, rows = self.tab.patch.digest, dump_remarks(self.remarks)
-        self.tab.host.save(lambda: self.tab.store.save_remarks(digest, rows))
+        self.tab.host.save_later(lambda: self.tab.store.save_remarks(digest, rows))
         self.remarks_changed.emit()
 
     def show_marks(self):
@@ -449,9 +461,11 @@ class CodeTools(QObject):
         """Comments of a patch come back when it is opened again, and move along with edits."""
         if edited and self.remarks:
             digest, rows = patch.digest, dump_remarks(self.remarks)
-            self.tab.host.save(lambda: self.tab.store.save_remarks(digest, rows))
+            self.tab.host.save_later(lambda: self.tab.store.save_remarks(digest, rows))
         else:
             paths = {p for change in patch.files for p in change.paths}
+            if self.tab.host.writer.busy:
+                self.tab.host.writer.settle()
             try:
                 saved = load_remarks(self.tab.store.remarks(patch.digest))
             except Exception as exc:
@@ -506,25 +520,3 @@ class CodeTools(QObject):
         QApplication.clipboard().setText(remarks_message(self.remarks, self.tab.subject()))
         count = "1 comment" if len(self.remarks) == 1 else f"{len(self.remarks)} comments"
         self.tab._status(f"Copied {count} as one message. Paste it into your chat.", "ok")
-
-
-def outlines(rendered, before: str, after: str) -> tuple[tuple, tuple]:
-    """Classes and functions of both sides of a comparison, for the bars above the code."""
-    if rendered.limited:
-        return (), ()
-    try:
-        return _outlines(rendered, before, after)
-    except Exception as exc:
-        # the comparison itself matters more than the bar above it
-        logging.getLogger("patch2repo").warning("Outline of %s: %s", after, exc)
-        return (), ()
-
-
-def _outlines(rendered, before: str, after: str) -> tuple[tuple, tuple]:
-    sides = []
-    for lines, path in ((rendered.left, before), (rendered.right, after)):
-        text = "\n".join(line.text for line in lines if line.number is not None)
-        sides.append(
-            outline(text, path) if family(path) and len(text) <= 4 * MAX_SYNTAX_BYTES else ()
-        )
-    return sides[0], sides[1]

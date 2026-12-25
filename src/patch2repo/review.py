@@ -15,7 +15,6 @@ from PySide6.QtGui import (
     QKeySequence,
     QShortcut,
     QSyntaxHighlighter,
-    QTextCharFormat,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -40,8 +39,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import cleanup, icons
-from .codetools import CodeTools, outlines
+from . import cleanup, helpers, icons
+from .codetools import CodeTools
+from .comparison import Comparison
 from .components import (
     ROLE_BRANCH,
     ROLE_INDEX,
@@ -60,7 +60,7 @@ from .components import (
     primary_text,
 )
 from .desktop import missing_editor_message, open_in_editor, resolve_editor, reveal
-from .diff import display_text, render
+from .diff import display_text, utf16_length
 from .edits import edit_blocker, editable
 from .engine import (
     AlreadyApplied,
@@ -75,13 +75,13 @@ from .engine import (
     commit_message,
     history_mark,
     read_recovery,
-    repository_image,
     still_reviewed,
 )
 from .feedback import Subject, looks_like_error, misfit_message, problem_message
 from .formatted import FormattedView, decode_images
+from .helpers import Turn
 from .jobs import Job
-from .markdown import compare, is_markdown, preview
+from .markdown import is_markdown, preview
 from .overview import ChangeCountDelegate, counts_html
 from .patch import Patch, PatchError
 from .sources import Source, save_patch
@@ -121,9 +121,7 @@ class PatchHighlighter(QSyntaxHighlighter):
     def highlightBlock(self, text):
         for prefixes, color in self.COLORS:
             if text.startswith(prefixes):
-                fmt = QTextCharFormat()
-                fmt.setForeground(QColor(color))
-                self.setFormat(0, len(text.encode("utf-16-le")) // 2, fmt)
+                self.setFormat(0, utf16_length(text), QColor(color))
                 return
 
 
@@ -158,7 +156,7 @@ class ReviewTab(QWidget):
     repository_written = Signal(str)
 
     def __init__(self, host, source: Source):
-        super().__init__()
+        super().__init__(host.stack)
         self.host = host
         self.source = source
         self.patch: Patch | None = None
@@ -168,11 +166,12 @@ class ReviewTab(QWidget):
         self._job_kind = ""
         self._job_root = ""
         self._job_vital = False
+        self._job_files = False
         self._pending = None
         self._render_jobs: set[Job] = set()
         self._active_render: Job | None = None
+        self._rendering: dict[tuple[int, str], Job] = {}
         self._render_generation = 0
-        self._prefetching: int | None = None
         self._pending_start = "first"
         self._current = -1
         self._seen: set[int] = set()
@@ -183,6 +182,7 @@ class ReviewTab(QWidget):
         self._render_cache = {}
         self._draft_dirty = False
         self._draft_editable = False
+        self._source_wanted = False
         self._source_loading = False
         self._source_editing = False
         self._applied = False
@@ -225,7 +225,9 @@ class ReviewTab(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        self.status = StatusBanner()
+        # containers go into the window before their content, because Qt works out the style
+        # of everything inside a widget again whenever the widget moves
+        self.status = StatusBanner(self)
         self.status_label = self.status.label
         self.status.ticked.connect(self._spin)
         layout.addWidget(self._build_strip())
@@ -263,7 +265,7 @@ class ReviewTab(QWidget):
 
     def _build_strip(self):
         keys = self.host.KEYS
-        strip = QWidget()
+        strip = QWidget(self)
         strip.setObjectName("strip")
         column = QVBoxLayout(strip)
         column.setContentsMargins(14, 10, 14, 10)
@@ -338,11 +340,11 @@ class ReviewTab(QWidget):
 
     def _build_workspace(self):
         keys = self.host.KEYS
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.setHandleWidth(1)
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
-        sidebar.setStyleSheet(f"QWidget#sidebar {{ background: {C.PANEL}; }}")
+        self.splitter.addWidget(sidebar)
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(0, 0, 0, 0)
         side.setSpacing(0)
@@ -392,13 +394,13 @@ class ReviewTab(QWidget):
         self.files.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.files.customContextMenuRequested.connect(self._file_menu)
         side.addWidget(self.files, 1)
-        self.splitter.addWidget(sidebar)
 
         main = QWidget()
+        self.splitter.addWidget(main)
         content = QVBoxLayout(main)
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(0)
-        bar = QWidget()
+        bar = QWidget(main)
         bar_row = QHBoxLayout(bar)
         bar_row.setContentsMargins(14, 8, 10, 6)
         bar_row.setSpacing(8)
@@ -449,14 +451,16 @@ class ReviewTab(QWidget):
             bar_row.addWidget(button)
         content.addWidget(bar)
 
-        self.tabs = QTabWidget()
+        self.tabs = QTabWidget(main)
         self.tabs.setDocumentMode(True)
+        content.addWidget(self.tabs, 1)
         compare = QWidget()
+        self.tabs.addTab(compare, icons.icon("columns"), "Compare")
         comparison = QVBoxLayout(compare)
         comparison.setContentsMargins(0, 0, 0, 0)
         comparison.setSpacing(0)
-        toolbar_widget = QWidget()
-        toolbar_widget.setStyleSheet(f"background: {C.VOID};")
+        toolbar_widget = QWidget(compare)
+        toolbar_widget.setObjectName("compareBar")
         toolbar = QHBoxLayout(toolbar_widget)
         toolbar.setContentsMargins(10, 6, 10, 6)
         toolbar.setSpacing(6)
@@ -486,7 +490,8 @@ class ReviewTab(QWidget):
         self.next_change.setFixedWidth(max(widths))
         toolbar.addWidget(self.prev_change)
         toolbar.addWidget(self.next_change)
-        self.diff = DiffView()
+        self.compare_stack = QStackedWidget(compare)
+        self.diff = DiffView(self.compare_stack)
         self.diff.layout().removeWidget(self.diff.summary)
         toolbar.addWidget(self.diff.summary)
         self.diff.visited.connect(self._change_visited)
@@ -522,7 +527,6 @@ class ReviewTab(QWidget):
         self.encoding.currentTextChanged.connect(self._encoding_changed)
         toolbar.addWidget(self.encoding)
         comparison.addWidget(toolbar_widget)
-        self.compare_stack = QStackedWidget()
         self.compare_stack.addWidget(self.diff)
         self.compare_stack.addWidget(self._build_edit_page())
         self.tools = CodeTools(self, self.diff)
@@ -533,9 +537,9 @@ class ReviewTab(QWidget):
         code_row.addWidget(self.compare_stack, 1)
         code_row.addWidget(self._build_palette())
         comparison.addLayout(code_row, 1)
-        self.tabs.addTab(compare, icons.icon("columns"), "Compare")
 
         source_page = QWidget()
+        self.tabs.addTab(source_page, icons.icon("file-code"), "Patch")
         source_layout = QVBoxLayout(source_page)
         source_layout.setContentsMargins(10, 8, 10, 0)
         source_layout.setSpacing(6)
@@ -560,7 +564,6 @@ class ReviewTab(QWidget):
         self.source_highlighter = PatchHighlighter(self.source_view.document())
         self.source_view.textChanged.connect(self._source_changed)
         source_layout.addWidget(self.source_view, 1)
-        self.tabs.addTab(source_page, icons.icon("file-code"), "Patch")
 
         self.notes_view = NotesView()
         self.notes_view.copy_commit.connect(self._copy_commit)
@@ -576,8 +579,7 @@ class ReviewTab(QWidget):
         self.diagnostics.setObjectName("log")
         self.diagnostics.setReadOnly(True)
         self.tabs.addTab(self.diagnostics, icons.icon("terminal"), "Log")
-        content.addWidget(self.tabs, 1)
-        self.splitter.addWidget(main)
+        self.tabs.currentChanged.connect(self._page_changed)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([300, 1140])
         return self.splitter
@@ -591,10 +593,10 @@ class ReviewTab(QWidget):
             f"Show the declaration of a name · {keys['declaration']} or Ctrl+Click",
             lambda: self.tools.ask("declaration"),
         )
-        self.usages_button = add(
-            "usages",
-            f"Find usages in the repository · {keys['usages']}",
-            lambda: self.tools.ask("usages"),
+        self.references_button = add(
+            "references",
+            f"Find references in the repository · {keys['references']}",
+            lambda: self.tools.ask("references"),
         )
         self.palette_bar.add_gap()
         self.remark_button = add(
@@ -619,11 +621,11 @@ class ReviewTab(QWidget):
         return self.palette_bar
 
     def _build_edit_page(self):
-        page = QWidget()
+        page = QWidget(self.compare_stack)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        bar = QWidget()
+        bar = QWidget(page)
         bar.setObjectName("editBar")
         row = QHBoxLayout(bar)
         row.setContentsMargins(12, 6, 10, 6)
@@ -639,13 +641,13 @@ class ReviewTab(QWidget):
         row.addWidget(self.save_edit_button)
         row.addWidget(self.cancel_edit_button)
         layout.addWidget(bar)
-        self.result_editor = SourceEditor()
+        self.edit_splitter = QSplitter(Qt.Orientation.Horizontal, page)
+        self.result_editor = SourceEditor(self.edit_splitter)
         self.result_editor.setObjectName("resultEditor")
-        self.edit_preview = FormattedView()
+        self.edit_preview = FormattedView(self.edit_splitter)
         self.edit_preview.setAccessibleName("Formatted preview of the edit")
         self.edit_preview.line_clicked.connect(self._preview_clicked)
         self.edit_preview.hide()
-        self.edit_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.edit_splitter.setHandleWidth(1)
         self.edit_splitter.addWidget(self.result_editor)
         self.edit_splitter.addWidget(self.edit_preview)
@@ -821,6 +823,14 @@ class ReviewTab(QWidget):
     def busy(self) -> bool:
         return self._job is not None or self._pending is not None or self._asking
 
+    def can_read(self) -> bool:
+        """The comparison stays usable while the patch is checked again, committed or pushed."""
+        return bool(self.review and self.patch) and self._editing is None
+
+    def changes_files(self) -> bool:
+        """The running work writes files of the repository, and not only its history."""
+        return self._job is not None and self._job_files
+
     def idle(self) -> bool:
         return not self.busy() and not self._render_jobs
 
@@ -963,11 +973,11 @@ class ReviewTab(QWidget):
             and not self._applied
             and not editing
         )
-        navigable = not busy and not editing and bool(self.review) and bool(self.patch)
+        navigable = self.can_read()
         for button in (self.prev_change, self.next_change):
             button.setEnabled(navigable and (bool(self.diff.changes) or len(self.patch.files) > 1))
         for control in (self.file_filter, self.files, self.encoding):
-            control.setEnabled(not locked)
+            control.setEnabled(navigable or not locked)
         for control in (self.add_button, self.repos):
             control.setEnabled(not locked and not self._applied)
         self.detect_button.setEnabled(
@@ -1015,7 +1025,7 @@ class ReviewTab(QWidget):
             busy or not self._draft_editable or not self._source_editing or self._applied
         )
         self.declaration_button.setEnabled(bool(self.review) and not editing)
-        self.usages_button.setEnabled(bool(self.review) and not editing)
+        self.references_button.setEnabled(bool(self.review) and not editing)
         self.remark_button.setEnabled(bool(self.review) and file_ready and not editing)
         self.remarks_button.setEnabled(bool(self.tools.remarks))
         self.cleanup_button.setEnabled(
@@ -1146,12 +1156,16 @@ class ReviewTab(QWidget):
 
     # background jobs
 
-    def _run(self, message, work, success, failure=None, kind="read", root=None, vital=False):
-        """Start work off the UI thread. Vital work writes something and is never cancelled."""
+    def _run(
+        self, message, work, success, failure=None, kind="read", root=None, vital=False, files=True
+    ):
+        """Start work off the UI thread. Vital work writes something and is never cancelled.
+        Work with `files` off only writes history, so the code can still be read and searched."""
         if self._job or self._pending:
             return False
         vital = vital or kind == "write"
-        request = (message, work, success, failure, kind, str(root) if root else "", vital)
+        files = files and kind == "write"
+        request = (message, work, success, failure, kind, str(root) if root else "", vital, files)
         if not self.host.may_start(self, kind, request[5]):
             self._pending = request
             self._status(f"Waiting for another patch to finish. Then: {message}", "busy")
@@ -1171,20 +1185,21 @@ class ReviewTab(QWidget):
         return True
 
     def _start(self, request):
-        message, work, success, failure, kind, root, vital = request
-        if kind == "write":
+        message, work, success, failure, kind, root, vital, files = request
+        if files:
             self.host.stop_code_tools(root)
         self._status(message, "busy")
         job = Job(work, self)
         self._job = job
         self._job_kind, self._job_root, self._job_vital = kind, root, vital
+        self._job_files = files
 
         def finished():
             if job.abandoned:
                 return
             self._job = None
             self._job_kind = self._job_root = ""
-            self._job_vital = False
+            self._job_vital = self._job_files = False
             self._controls()
             if job.error is not None:
                 self.diagnostics.appendPlainText(str(job.error))
@@ -1236,6 +1251,7 @@ class ReviewTab(QWidget):
         if self._job is not None:
             jobs.append((self._job, self._job_kind, self._job_root))
         self._render_jobs.clear()
+        self._rendering.clear()
         self._job = None
         for job, _, _ in jobs:
             job.token.cancel()
@@ -1550,10 +1566,11 @@ class ReviewTab(QWidget):
     def pick_up(self, root: Path):
         """Pick up a patch that is in the working files but was not committed yet."""
         engine, patch, name = self.engine, self.patch, root.name
-        applies = self.host.recorded_applies(root, patch)
+        host = self.host
 
         def work():
             review, plan, committed = engine.pick_up(root, patch)
+            applies = host.recorded_applies(root, patch)
             backup = next((a for a in applies if same_patch(a[1], patch)), (0, None))
             commit, ahead = None, 0
             if committed or plan.empty:
@@ -1620,7 +1637,8 @@ class ReviewTab(QWidget):
         self.review = review
         self._needs_target = False
         self._misfit = ""
-        saved = self.host.save(lambda: self.store.remember(review.repo.root))
+        if not keep_progress:
+            self.host.save_later(lambda: self.store.remember(review.repo.root))
         # a legacy history entry may name a subfolder; bind the selector to Git's root
         with QSignalBlocker(self.repos):
             index = self.repos.currentIndex()
@@ -1651,13 +1669,8 @@ class ReviewTab(QWidget):
         self._status(
             f"Fits {name} on {review.repo.branch_label}. Click Next change (F8) to walk through {count} {files}."
             + (" Git reported warnings, see Log." if review.diagnostics else ""),
-            "warn" if review.diagnostics or not saved else "info",
+            "warn" if review.diagnostics else "info",
         )
-        if not saved:
-            self._status(
-                "Check passed, but repository history could not be saved. See Log.",
-                "warn",
-            )
         self.tabs.setCurrentIndex(TAB_COMPARE)
         rows = self._visible_rows()
         item = self.files.topLevelItem(rows[0] if rows else 0)
@@ -2064,9 +2077,21 @@ class ReviewTab(QWidget):
                 marks[path] = "ignored, not committed"
         self.commit_panel.show_files(rows, marks)
 
+    def _page_changed(self, index: int):
+        if index == TAB_SOURCE and self._source_wanted:
+            self._fill_source()
+            self._controls()
+
     def _load_source(self):
+        """The text of the patch is only shown once somebody looks at it."""
+        self._source_wanted = True
+        self._source_editing = self._draft_editable = False
+        if self.tabs.currentIndex() == TAB_SOURCE:
+            self._fill_source()
+
+    def _fill_source(self):
+        self._source_wanted = False
         self._source_loading = True
-        self._source_editing = False
         try:
             raw = self.patch.data
             self._draft_editable = len(raw) <= 512 * 1024 and b"\r" not in raw
@@ -2210,29 +2235,19 @@ class ReviewTab(QWidget):
             return
         encoding = self.encoding.currentText()
         key = (index, encoding)
-        line_counts = None if change.binary else (change.removed, change.added)
+        self._render_generation += 1
         if key in self._render_cache:
-            self._show_rendered(index, self._render_cache[key], line_counts, start)
+            self._active_render = None
+            self._show_rendered(index, self._render_cache[key], start)
             self._prefetch(index)
             return
-        self._render_generation += 1
-        generation = self._render_generation
-        review = self.review
-        before, after = review.pair(index)
-        self.diff.clear("Preparing comparison…")
-        job = Job(self._comparison(before, after, change.path, encoding), self)
-        self._render_jobs.add(job)
-        self._active_render = job
+        generation, review = self._render_generation, self.review
+        self.diff.clear("Preparing comparison…", keep_picture=True)
 
-        def finished():
-            if job.abandoned:
-                return
-            self._render_jobs.discard(job)
-            if self._active_render is job:
-                self._active_render = None
-            job.deleteLater()
+        def shown(job):
             if generation != self._render_generation or self.review is not review:
                 return
+            self._active_render = None
             if job.error is not None:
                 logging.getLogger("patch2repo").error("Render: %s\n%s", job.error, job.trace)
                 self.diagnostics.appendPlainText(str(job.error))
@@ -2243,50 +2258,51 @@ class ReviewTab(QWidget):
                 self._status(str(job.error).splitlines()[0], "error")
                 self._controls()
                 return
-            self._cache(key, job.value)
-            self._show_rendered(index, job.value, line_counts, start)
+            self._show_rendered(index, job.value, start)
             self._prefetch(index)
+
+        self._active_render = self._render(key, shown)
+
+    def _render(self, key, shown=None) -> Job:
+        """Compare one file in the background. `shown` gets the job when somebody waits for it."""
+        running = self._rendering.get(key)
+        if running is not None and running.review is self.review:
+            running.waiting = shown
+            running.turn.urgent = True
+            return running
+        index, encoding = key
+        work, turn = Comparison.of(self.review, index, encoding), Turn(shown is not None)
+
+        def compared():
+            rendered = helpers.compare(work, turn)
+            if rendered.formatted is None:
+                return rendered
+            return dataclasses.replace(rendered, formatted=decode_images(rendered.formatted))
+
+        job = Job(compared, self)
+        job.review, job.turn, job.waiting = self.review, turn, shown
+        self._rendering[key] = job
+        self._render_jobs.add(job)
+
+        def finished():
+            if job.abandoned:
+                return
+            self._render_jobs.discard(job)
+            if self._rendering.get(key) is job:
+                del self._rendering[key]
+            job.deleteLater()
+            if job.error is None and self.review is job.review:
+                self._cache(key, job.value)
+            if job.waiting is not None:
+                job.waiting(job)
 
         job.finished.connect(finished)
         job.start()
-
-    def _comparison(self, before, after, path, encoding):
-        """The work that renders one file, with formatted blocks for Markdown."""
-        old = before.path or path
-
-        def compared():
-            rendered = render(before, after, path, encoding)
-            return dataclasses.replace(rendered, outlines=outlines(rendered, old, path))
-
-        if not is_markdown(path):
-            return compared
-        loader = self._image_loader()
-
-        def work():
-            rendered = render(before, after, path, encoding)
-            try:
-                content = compare(before, after, rendered, encoding, loader)
-            except Exception as exc:
-                logging.getLogger("patch2repo").warning("Formatted view of %s: %s", path, exc)
-                content = None
-            return dataclasses.replace(rendered, formatted=decode_images(content))
-
-        return work
+        return job
 
     def _image_loader(self):
         """Images of the patch first, then files of the selected repository."""
-        review = self.review
-        sides = {
-            True: {s.path: s.content for s in review.after},
-            False: {s.path: s.content for s in review.before},
-        }
-
-        def load(path: str, after: bool) -> bytes | None:
-            if path in sides[after]:
-                return sides[after][path]
-            return repository_image(review.repo.root, path)
-
-        return load
+        return Comparison.of(self.review, self._current, "Auto").picture
 
     def _update_raw_button(self):
         markdown = bool(self.patch and self._current >= 0) and is_markdown(
@@ -2343,8 +2359,10 @@ class ReviewTab(QWidget):
             self._render_cache.pop(next(iter(self._render_cache)))
         self._render_cache[key] = rendered
 
-    def _show_rendered(self, index, rendered, line_counts, start="first"):
-        self.diff.show_render(rendered, line_counts, start)
+    def _show_rendered(self, index, rendered, start="first"):
+        change = self.patch.files[index]
+        counts = None if change.binary else (change.removed, change.added)
+        self.diff.show_render(rendered, counts, start)
         self._seen.add(index)
         if not self.diff.changes:
             self._set_reviewed(index, True)
@@ -2355,31 +2373,13 @@ class ReviewTab(QWidget):
         self._controls()
 
     def _prefetch(self, index):
-        if self._prefetching is not None or not self.review or not self.patch:
+        """Have the next file ready before somebody asks for it."""
+        if not self.review or not self.patch or self._rendering:
             return
-        rows = self._visible_rows()
-        following = next((i for i in rows if i > index), None)
-        encoding = self.encoding.currentText()
-        if following is None or (following, encoding) in self._render_cache:
-            return
-        review = self.review
-        change = self.patch.files[following]
-        before, after = review.pair(following)
-        job = Job(self._comparison(before, after, change.path, encoding), self)
-        self._prefetching = following
-        self._render_jobs.add(job)
-
-        def finished():
-            if job.abandoned:
-                return
-            self._render_jobs.discard(job)
-            self._prefetching = None
-            job.deleteLater()
-            if job.error is None and self.review is review:
-                self._cache((following, encoding), job.value)
-
-        job.finished.connect(finished)
-        job.start()
+        following = next((i for i in self._visible_rows() if i > index), None)
+        key = (following, self.encoding.currentText())
+        if following is not None and key not in self._render_cache:
+            self._render(key)
 
     def _select_file(self, index: int, start: str = "first"):
         item = self.files.topLevelItem(index)
@@ -2407,9 +2407,7 @@ class ReviewTab(QWidget):
         return wrapped
 
     def _step_change(self, direction: int):
-        if self.busy() or not self.review or not self.patch or self._editing is not None:
-            return
-        if self._active_render is not None:
+        if not self.can_read() or self._active_render is not None:
             return
         rows = self._visible_rows()
         if self.diff.changes and (not self.diff.at_edge(direction) or len(rows) <= 1):
@@ -2495,7 +2493,8 @@ class ReviewTab(QWidget):
             editor.show_whitespace(visible)
 
     def set_code_font(self, size: int, family: str):
-        for editor in (*self.diff.editors(), self.diff.formatted, self.edit_preview):
+        views = (self.diff.formatted, self.edit_preview, self.result_editor)
+        for editor in (*self.diff.editors(), *views):
             editor.set_code_font(size, family)
 
     # files
@@ -2594,6 +2593,8 @@ class ReviewTab(QWidget):
     # drafts
 
     def _edit_draft(self):
+        if self._source_wanted:
+            self._fill_source()
         if self.busy() or not self._draft_editable or self._applied:
             return
         self._source_editing = True
@@ -3304,6 +3305,7 @@ class ReviewTab(QWidget):
                 failed,
                 kind="write",
                 root=root,
+                files=False,
             )
 
         def committed(outcome: tuple[Committed, tuple[str, int]]):
@@ -3344,6 +3346,10 @@ class ReviewTab(QWidget):
             self._status(str(error).splitlines()[0], "error")
             self._chain_end(False)
 
+        if chained and self._plan is not None:
+            # just made by the apply, and the commit compares it once more before it writes
+            planned(self._plan)
+            return True
         return self._run(
             "Checking what will be committed…",
             lambda: engine.commit_plan(review),
@@ -3493,6 +3499,7 @@ class ReviewTab(QWidget):
             failed,
             kind="write",
             root=root,
+            files=False,
         )
 
     def _chain_end(self, success: bool):

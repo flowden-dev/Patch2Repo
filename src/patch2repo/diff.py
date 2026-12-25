@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import difflib
+import re
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 
 from pygments import lex
 from pygments.lexers import TextLexer, get_lexer_by_name, get_lexer_for_filename
@@ -17,15 +19,10 @@ MAX_TEXT_BYTES = 2 * 1024 * 1024
 MAX_LINES = 20000
 MAX_LINE_LENGTH = 10000
 MAX_SYNTAX_BYTES = 512 * 1024
+_UNUSUAL = re.compile(r"[^\n\t\x20-\x7e]")
 
-
-@dataclass(frozen=True)
-class Span:
-    start: int
-    length: int
-    color: str
-    bold: bool = False
-    italic: bool = False
+# (start, length, color, bold, italic) for some characters of a line
+Span = tuple[int, int, str, bool, bool]
 
 
 @dataclass(frozen=True)
@@ -73,7 +70,7 @@ def line_changes(before: str, after: str) -> list[tuple[int, int, int, int]]:
 
 
 def utf16_length(value: str) -> int:
-    return len(value.encode("utf-16-le")) // 2
+    return len(value) if value.isascii() else len(value.encode("utf-16-le")) // 2
 
 
 def character_index(text: str, position: int) -> int:
@@ -97,15 +94,15 @@ def decode(content: bytes, encoding: str) -> tuple[str, str]:
             return content.decode("latin-1"), "Latin-1 (auto fallback)"
 
 
+@lru_cache(maxsize=4096)
+def _visible(char: str) -> str:
+    hidden = unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp") or char == "\u00a0"
+    return f"⟦U+{ord(char):04X}⟧" if hidden else char
+
+
 def display_text(text: str) -> str:
     # Qt treats paragraph separators and NBSP specially; expose them without changing bytes
-    return "".join(
-        f"⟦U+{ord(c):04X}⟧"
-        if c not in "\n\t"
-        and (unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") or c == "\u00a0")
-        else c
-        for c in text
-    )
+    return _UNUSUAL.sub(lambda match: _visible(match[0]), text)
 
 
 def file_description(state: FileState, encoding: str, text: str | None = None) -> str:
@@ -153,29 +150,38 @@ def _spans(text: str, lexer) -> list[tuple[Span, ...]]:
     rows: list[list[Span]] = [[] for _ in text.split("\n")]
     if len(text) > MAX_SYNTAX_BYTES:
         return [() for _ in rows]
-    style = SyntaxStyle
     row, column = 0, 0
     try:
         tokens = list(lex(text, lexer))
     except Exception:
         return [() for _ in rows]
     for token, value in tokens:
-        # lexers such as YAML emit token types the style does not list, so use the closest parent
-        while not style.styles_token(token) and token.parent is not None:
-            token = token.parent
-        spec = style.style_for_token(token)
-        parts = value.split("\n")
-        for i, part in enumerate(parts):
-            length = utf16_length(part)
-            if length and row < len(rows) and spec["color"]:
-                rows[row].append(
-                    Span(column, length, "#" + spec["color"], spec["bold"], spec["italic"])
-                )
+        look = _look(token)
+        if "\n" not in value:
+            length = utf16_length(value)
+            if look and length and row < len(rows):
+                rows[row].append((column, length, *look))
             column += length
-            if i < len(parts) - 1:
+            continue
+        for i, part in enumerate(value.split("\n")):
+            if i:
                 row += 1
                 column = 0
+            length = utf16_length(part)
+            if look and length and row < len(rows):
+                rows[row].append((column, length, *look))
+            column += length
     return [tuple(row) for row in rows]
+
+
+@lru_cache(maxsize=1024)
+def _look(token) -> tuple[str, bool, bool] | None:
+    """Color, bold and italic of a token type."""
+    # lexers such as YAML emit token types the style does not list, so use the closest parent
+    while not SyntaxStyle.styles_token(token) and token.parent is not None:
+        token = token.parent
+    spec = SyntaxStyle.style_for_token(token)
+    return ("#" + spec["color"], spec["bold"], spec["italic"]) if spec["color"] else None
 
 
 def _characters(

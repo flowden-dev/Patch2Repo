@@ -87,15 +87,17 @@ not skipped, partially applied or silently converted.
 | Folder entries searched / depth | 5,000 / 2 levels below the folder |
 | Commit hooks / push | 300 / 180 seconds |
 | Source file in a name search | 2 MiB |
-| Files / usages per name search | 400 / 500 |
-| Time for declarations / usages of a name | 6 / 12 seconds |
+| Files / references per name search | 400 / 500 |
+| Time for declarations / references of a name | 6 / 12 seconds |
 | Applied patches in the history | 5,000 |
 | Patches with saved review comments | 300 |
 | Message for an agent | 60,000 characters |
 
 Limit checks protect normal desktop responsiveness. Git's compressed binary
 payload framing, bounded zlib expansion and delta result sizes are validated
-before Git sees them. No sandbox should be inferred for arbitrary local Git
+before Git sees them. Comparisons of files are prepared in up to two helper processes. They get the bytes over a pipe, for a
+Markdown file also read its pictures from the repository, write no files and use no network. They end with the
+window. No sandbox should be inferred for arbitrary local Git
 configuration or for every possible resource-exhaustion input. Use trusted Git
 installations and repositories.
 
@@ -118,7 +120,8 @@ The UI separately verifies the selected repository matches the review's root,
 including when Apply is invoked through a shortcut. Changing repositories during
 draft editing discards the old review while preserving the draft itself.
 
-An OS-held application lock coordinates this app's processes. It does not lock
+One write runs at a time in a repository. A push to one repository does not hold up an apply or a
+commit in another one. An OS-held application lock coordinates this app's processes. It does not lock
 external editors or all other Git clients. The unavoidable final race with an
 external writer, process termination and storage failure means an absolute
 transaction/zero-conflict guarantee would be misleading. A final mismatch is
@@ -143,9 +146,10 @@ Folders that end up empty are removed, as Git does it. The index is never writte
 
 ## Looking up names and other tools
 
-Hover, declarations and usages read the files of the review and, for the rest of the repository,
+Hover, declarations and references read the files of the review and, for the rest of the repository,
 `git grep` and the working files. Nothing is run, compiled or sent anywhere. These reads are
-cancelled before an apply, a commit, an update or an undo writes to the repository.
+cancelled before an apply, an update or an undo changes files of the repository. A commit and a push leave
+the files alone, so you can keep reading during them.
 
 Review comments and the history are stored in the preferences database on your computer. Messages
 only go to the clipboard, and only when you click. Paths are written relative to the repository,
@@ -164,7 +168,7 @@ This verifies the expected working-file transformation, not program correctness.
 ## Commit and push
 
 Committing is a separate step that only runs when the user asks for it, either
-directly or through the Commit after apply switch. The commit is built with
+directly or through the switch that commits right after applying. The commit is built with
 `git commit --only` and the patch's paths, so content staged for other paths is
 neither committed nor unstaged. New files are marked with `git add --intent-to-add`
 first; when Git refuses the commit, for example because a hook rejects it, those

@@ -91,7 +91,7 @@ def test_locals_parameters_and_lambdas_stay_inside_their_block():
     part = one(SOURCE, "client.cpp", "part")
     assert (part.kind, part.signature) == ("variable", "auto& part")
     assert one(SOURCE, "client.cpp", "value").signature == "int value"
-    # comments and text are never usages
+    # comments and text are never references
     assert len(file.occurrences("total")) == SOURCE.count("total") - 1
     assert not CodeFile("client.cpp", SOURCE).declarations("Fake")
 

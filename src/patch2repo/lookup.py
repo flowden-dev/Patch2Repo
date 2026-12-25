@@ -18,7 +18,7 @@ from .symbols import CodeFile, Declaration, family, is_keyword
 
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MAX_FILES = 400
-MAX_USAGES = 500
+MAX_REFERENCES = 500
 TIME_LIMIT = 6.0
 CACHED_FILES = 160
 _NATIVE = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tpp")
@@ -35,7 +35,7 @@ class Place:
 
 
 @dataclass(frozen=True)
-class Usage:
+class Reference:
     path: str
     line: int
     column: int
@@ -53,7 +53,7 @@ class Found:
 
     name: str
     declarations: tuple[Declaration, ...] = ()
-    usages: tuple[Usage, ...] = ()
+    references: tuple[Reference, ...] = ()
     in_text: int = 0
     # places in files of another language
     elsewhere: int = 0
@@ -65,16 +65,16 @@ class Found:
 
     @property
     def files(self) -> int:
-        return len({u.path for u in self.usages})
+        return len({u.path for u in self.references})
 
     @property
-    def untouched(self) -> tuple[Usage, ...]:
+    def untouched(self) -> tuple[Reference, ...]:
         """Places the patch leaves as they are. A forgotten caller would be one of them.
 
         A declaration belongs to them only while the patch changes another one, such as a
         definition without its header."""
         both = any(d.changed for d in self.declarations)
-        return tuple(u for u in self.usages if not u.changed and (both or not u.declaration))
+        return tuple(u for u in self.references if not u.changed and (both or not u.declaration))
 
 
 def added_lines(before: str, after: str) -> frozenset[int]:
@@ -196,12 +196,12 @@ class Workspace:
             return self._describe(place)
 
     def find(self, place: Place) -> Found:
-        """The declarations and every usage of the name at a place."""
+        """The declarations and every reference of the name at a place."""
         with self._lock:
             found = self._describe(place)
             if found.problem:
                 return found
-            return self._with_usages(found, self.file(place.path, place.after))
+            return self._with_references(found, self.file(place.path, place.after))
 
     def _describe(self, place: Place) -> Found:
         file = self.file(place.path, place.after)
@@ -361,17 +361,17 @@ class Workspace:
             and all(f.family == "asm" or f.suffix in _NATIVE for f in (a, b))
         )
 
-    def _with_usages(self, found: Found, origin: CodeFile | None) -> Found:
+    def _with_references(self, found: Found, origin: CodeFile | None) -> Found:
         best = found.declarations[0] if found.declarations else None
         local = best.local if best is not None and not best.removed else None
         name = found.name
         started = time.monotonic()
         declared = {(d.path, d.at) for d in found.declarations if not d.removed}
-        usages: list[Usage] = []
+        references: list[Reference] = []
         in_text, elsewhere, limited = 0, 0, found.limited
         paths = [best.path] if local else sorted(p for p in self._mentions[name] if family(p))
         for path in paths:
-            if len(usages) >= MAX_USAGES or time.monotonic() - started > 2 * TIME_LIMIT:
+            if len(references) >= MAX_REFERENCES or time.monotonic() - started > 2 * TIME_LIMIT:
                 limited = True
                 break
             file = self.file(path, found.after)
@@ -386,11 +386,11 @@ class Workspace:
                 hits = [at for at in hits if local[0] <= at < local[1]]
             else:
                 in_text += len(file.pattern(name).findall(file.text)) - len(hits)
-            for at in hits[: MAX_USAGES - len(usages) + 1]:
+            for at in hits[: MAX_REFERENCES - len(references) + 1]:
                 line = file.line_of(at)
                 scopes = [s for s in file.around(at) if s.kind == "function"]
-                usages.append(
-                    Usage(
+                references.append(
+                    Reference(
                         path,
                         line,
                         at - file.offset(line),
@@ -401,10 +401,10 @@ class Workspace:
                         (path, at) in declared,
                     )
                 )
-        limited = limited or len(usages) > MAX_USAGES
+        limited = limited or len(references) > MAX_REFERENCES
         return replace(
             found,
-            usages=tuple(usages[:MAX_USAGES]),
+            references=tuple(references[:MAX_REFERENCES]),
             in_text=in_text,
             elsewhere=elsewhere,
             limited=limited,

@@ -157,8 +157,7 @@ def menu_state() -> tuple[str, str]:
         except (ValueError, StopIteration):
             missing = broken[0]
         return "broken", (
-            f"Installed, but the program it starts is missing: {missing}. "
-            "Choose Install / repair to fix it."
+            f"Installed, but the program it starts is missing: {missing}. Click Repair to fix it."
         )
     return "installed", (
         "Installed for your Windows account. On Windows 11 it is under Show more options."

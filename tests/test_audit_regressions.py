@@ -6,6 +6,7 @@ from test_ui import make_window, ready
 from patch2repo.diff import render
 from patch2repo.engine import ApplyError, FileState
 from patch2repo.patch import Patch, PatchError
+from patch2repo.review import TAB_SOURCE
 
 ADDITION = (
     b"diff --git a/new.txt b/new.txt\nnew file mode 100644\n"
@@ -243,6 +244,7 @@ def test_unrepresentable_patch_source_is_read_only(qtbot, tmp_path, repo, patch,
     monkeypatch.setattr(tab, "detect", lambda: None)
     raw = patch.data.replace(b"+    return 2;", "+    return 2; // a\u2029b".encode())
     tab._loaded(Patch.parse(raw))
+    tab.tabs.setCurrentIndex(TAB_SOURCE)
     assert not tab._draft_editable
     assert tab.source_view.isReadOnly()
     assert "⟦U+2029⟧" in tab.source_view.toPlainText()
@@ -250,7 +252,7 @@ def test_unrepresentable_patch_source_is_read_only(qtbot, tmp_path, repo, patch,
 
 
 def test_render_failure_clears_stale_code_and_apply(qtbot, tmp_path, repo, patch, monkeypatch):
-    from patch2repo import review as module
+    from patch2repo import comparison as module
 
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)

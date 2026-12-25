@@ -26,6 +26,15 @@ MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_INDEX_OUTPUT = 64 * 1024 * 1024
 LOCK_WAIT = 3.0
+AGAINST_HEAD = ("diff", "--name-only", "-z", "--no-renames", "HEAD")
+
+
+def together(*questions) -> list:
+    """Ask Git independent things at the same time, because starting a program is slow on
+    Windows. Only for reads. The first problem in the given order is raised."""
+    with ThreadPoolExecutor(max_workers=len(questions), thread_name_prefix="git") as pool:
+        answers = [pool.submit(copy_context().run, question) for question in questions]
+        return [answer.result() for answer in answers]
 
 
 @dataclass(frozen=True)
@@ -297,10 +306,13 @@ def _safe_target(root: Path, relative: str) -> Path:
     return target
 
 
-def _wait_for_lock(lock: Path):
-    """Editors and other Git clients hold the index lock for a moment, for example to refresh it."""
+def _wait_for_lock(lock: Path) -> bool:
+    """Editors and other Git clients hold the index lock for a moment, for example to refresh it.
+    Tells whether there was something to wait for."""
     deadline = time.monotonic() + LOCK_WAIT
+    waited = False
     while lock.exists():
+        waited = True
         cancel.check()
         if time.monotonic() > deadline:
             raise PatchError(
@@ -308,6 +320,7 @@ def _wait_for_lock(lock: Path):
                 "Wait until it is done, then click Check."
             )
         time.sleep(0.05)
+    return waited
 
 
 def _missing_file(root: Path, patch: Patch) -> str:
@@ -469,16 +482,29 @@ class Engine:
         self.data_dir = data_dir
 
     def repo_state(self, folder: Path) -> RepoState:
-        places = self.git.run(folder, "rev-parse", "--show-toplevel", "--absolute-git-dir")
+        def questions(place: Path) -> list:
+            return [
+                lambda: self.git.run(
+                    place, "ls-files", "--stage", "-z", max_output=MAX_INDEX_OUTPUT
+                ),
+                lambda: self.git.run(place, "config", "--null", "--list"),
+                lambda: self.git.run(place, "rev-parse", "--verify", "--quiet", "HEAD"),
+                lambda: self.git.run(place, "symbolic-ref", "--quiet", "--short", "HEAD"),
+            ]
+
+        places, *answers = together(
+            lambda: self.git.run(folder, "rev-parse", "--show-toplevel", "--absolute-git-dir"),
+            *questions(folder),
+        )
         lines = places.require().stdout.splitlines()
         if len(lines) != 2:
             raise PatchError("Git returned an unexpected repository location.")
         root, git_dir = (Path(os.fsdecode(line)).resolve(strict=True) for line in lines)
-        entries = (
-            self.git.run(root, "ls-files", "--stage", "-z", max_output=MAX_INDEX_OUTPUT)
-            .require()
-            .stdout
-        )
+        if _wait_for_lock(git_dir / "index.lock") or root != Path(folder).resolve():
+            # another program was writing, or this is a folder inside the repository
+            answers = together(*questions(root))
+        listing, config, head_result, branch = answers
+        entries = listing.require().stdout
         boundaries = set()
         for entry in entries.split(b"\0"):
             if not entry:
@@ -501,17 +527,14 @@ class Engine:
         ):
             if (git_dir / name).exists():
                 raise PatchError(f"Finish the active Git operation first ({name}).")
-        _wait_for_lock(git_dir / "index.lock")
-        config = self.git.run(root, "config", "--null", "--list").require().stdout
+        config = config.require().stdout
         keys = {entry.split(b"\n", 1)[0].decode("utf-8") for entry in config.split(b"\0")}
         if "core.sparsecheckout" in keys:
             sparse = self.git.run(root, "config", "--bool", "core.sparseCheckout").require()
             if sparse.stdout.strip() == b"true":
                 raise PatchError("Sparse checkouts are unsupported. Use a full working tree.")
-        head_result = self.git.run(root, "rev-parse", "--verify", "--quiet", "HEAD")
         if head_result.code not in (0, 1):
             head_result.require()
-        branch = self.git.run(root, "symbolic-ref", "--quiet", "--short", "HEAD")
         if branch.code not in (0, 1):
             branch.require()
         attributes_file = None
@@ -594,8 +617,10 @@ class Engine:
                 )
 
     def checks(self, root: Path, patch: Patch, filters: tuple[str, ...] = ()) -> tuple[str, str]:
-        forward = self.git.apply(root, patch.data, "--check", filters=filters)
-        reverse = self.git.apply(root, patch.data, "--reverse", "--check", filters=filters)
+        forward, reverse = together(
+            lambda: self.git.apply(root, patch.data, "--check", filters=filters),
+            lambda: self.git.apply(root, patch.data, "--reverse", "--check", filters=filters),
+        )
         for result in (forward, reverse):
             if result.code not in (0, 1):
                 result.require()
@@ -610,6 +635,15 @@ class Engine:
             return "applied", "Patch appears already applied (reverse check succeeds)."
         return "conflict", forward.detail or "The patch does not apply to these files."
 
+    def _verdict(self, repo: RepoState, patch: Patch) -> tuple[str, str, str]:
+        """The attributes of the files, and whether the patch fits."""
+        _, attributes, (status, diagnostics) = together(
+            lambda: self.validate_inventory(patch, repo.root),
+            lambda: self.attributes(repo.root, patch, filters=repo.filter_drivers),
+            lambda: self.checks(repo.root, patch, repo.filter_drivers),
+        )
+        return attributes, status, diagnostics
+
     def probe(self, folder: Path, patch: Patch) -> Candidate:
         try:
             missing = _missing_file(folder, patch)
@@ -618,13 +652,11 @@ class Engine:
                 return Candidate(folder, "conflict", f"{missing} does not exist here.", score)
             repo = self.repo_state(folder)
             validate_boundaries(repo, patch.paths)
-            self.validate_inventory(patch, repo.root)
             score = 0
             for p in patch.paths:
                 if _safe_target(repo.root, p).exists():
                     score += 1
-            self.attributes(repo.root, patch, filters=repo.filter_drivers)
-            status, reason = self.checks(repo.root, patch, repo.filter_drivers)
+            _, status, reason = self._verdict(repo, patch)
             return Candidate(repo.root, status, reason, score, repo.branch_label)
         except (PatchError, OSError, UnicodeError) as exc:
             return Candidate(folder, "blocked", str(exc), -1)
@@ -641,15 +673,13 @@ class Engine:
     def review(self, folder: Path, patch: Patch) -> Review:
         repo = self.repo_state(folder)
         validate_boundaries(repo, patch.paths)
-        self.validate_inventory(patch, repo.root)
         paths = patch.paths
         touched = set(paths)
         before = snapshot(repo.root, paths)
         support_paths = tuple(p for p in attribute_paths(paths) if p not in touched)
         validate_boundaries(repo, support_paths)
         support = snapshot(repo.root, support_paths)
-        attributes = self.attributes(repo.root, patch, filters=repo.filter_drivers)
-        status, diagnostics = self.checks(repo.root, patch, repo.filter_drivers)
+        attributes, status, diagnostics = self._verdict(repo, patch)
         if status == "applied":
             raise AlreadyApplied(diagnostics)
         if status != "ready":
@@ -682,16 +712,20 @@ class Engine:
                 )
             self.attributes(sandbox, patch, repo.git_dir, repo.attributes_file, repo.filter_drivers)
             after = snapshot(sandbox, patch.paths)
+        state, rules, dirty = together(
+            lambda: self.repo_state(repo.root),
+            lambda: self.attributes(repo.root, patch, filters=repo.filter_drivers),
+            lambda: self.local_changes(repo, before),
+        )
         if (
-            self.repo_state(repo.root) != repo
+            state != repo
+            or rules != attributes
             or snapshot(repo.root, patch.paths) != before
             or snapshot(repo.root, support_paths) != support
-            or self.attributes(repo.root, patch, filters=repo.filter_drivers) != attributes
         ):
             raise PatchError("Repository changed during preview. Run Check again.")
         if before == after:
             raise PatchError("The patch produces no working-file changes.")
-        dirty = self.local_changes(repo, before)
         return Review(patch, repo, before, after, diagnostics, attributes, dirty)
 
     def pick_up(self, folder: Path, patch: Patch) -> tuple[Review, CommitPlan, bool]:
@@ -701,14 +735,12 @@ class Engine:
         the patch is rebuilt in a temporary folder, and the repository is never written."""
         repo = self.repo_state(folder)
         validate_boundaries(repo, patch.paths)
-        self.validate_inventory(patch, repo.root)
         paths = patch.paths
         after = snapshot(repo.root, paths)
         support_paths = tuple(p for p in attribute_paths(paths) if p not in set(paths))
         validate_boundaries(repo, support_paths)
         support = snapshot(repo.root, support_paths)
-        attributes = self.attributes(repo.root, patch, filters=repo.filter_drivers)
-        status, diagnostics = self.checks(repo.root, patch, repo.filter_drivers)
+        attributes, status, diagnostics = self._verdict(repo, patch)
         if status != "applied":
             raise PatchError("The patch is not applied in this repository.")
         with tempfile.TemporaryDirectory(
@@ -910,35 +942,37 @@ class Engine:
         """Paths whose working copy already differed from HEAD before the patch."""
         paths = [state.path for state in before]
         existing = [state.path for state in before if state.content is not None]
-        tracked = self._listed(repo.root, ("ls-files", "-z"), paths)
-        changed = set(existing) - tracked
-        if repo.head:
-            changed |= self._listed(
-                repo.root, ("diff", "--name-only", "-z", "--no-renames", "HEAD"), paths
-            )
-        else:
-            changed |= set(existing)
+        tracked, different = together(
+            lambda: self._listed(repo.root, ("ls-files", "-z"), paths),
+            lambda: self._listed(repo.root, AGAINST_HEAD, paths) if repo.head else set(existing),
+        )
+        changed = (set(existing) - tracked) | different
         return tuple(p for p in paths if p in changed)
 
     def commit_plan(self, review: Review) -> CommitPlan:
-        repo = self.repo_state(review.repo.root)
-        root = repo.root
+        root, paths = review.repo.root, review.patch.paths
+        repo, identity, upstream, tracked, differing = together(
+            lambda: self.repo_state(root),
+            lambda: self.git.run(root, "var", "GIT_COMMITTER_IDENT"),
+            lambda: self.git.run(
+                root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
+            ),
+            lambda: self._listed(root, ("ls-files", "-z"), paths),
+            # before the first commit there is nothing to compare with
+            lambda: self._listed(root, AGAINST_HEAD, paths) if review.repo.head else set(paths),
+        )
+        if repo.head and not review.repo.head:
+            differing = self._listed(root, AGAINST_HEAD, paths)
         branch = repo.branch.decode("utf-8", "replace").strip()
-        paths = review.patch.paths
         problem = ""
         if not branch:
             problem = "HEAD is detached. Check out a branch before committing."
-        identity = self.git.run(root, "var", "GIT_COMMITTER_IDENT")
         if identity.code and not problem:
             problem = (
                 "Git does not know your name and email yet. Set them once with "
                 'git config --global user.name "Your Name" and '
                 "git config --global user.email you@example.com."
             )
-        upstream = self.git.run(
-            root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
-        )
-        tracked = self._listed(root, ("ls-files", "-z"), paths)
         present = {p for p in paths if _safe_target(root, p).exists()}
         untracked = [p for p in paths if p in present and p not in tracked]
         ignored: set[str] = set()
@@ -955,12 +989,6 @@ class Engine:
                 check.require()
             ignored = {p.decode("utf-8", "surrogateescape") for p in check.stdout.split(b"\0") if p}
         candidates = [p for p in paths if (p in tracked or p in present) and p not in ignored]
-        if repo.head:
-            differing = self._listed(
-                root, ("diff", "--name-only", "-z", "--no-renames", "HEAD"), candidates
-            )
-        else:
-            differing = set(candidates)
         commit_paths = tuple(
             p for p in candidates if p in differing or (p in present and p not in tracked)
         )
@@ -1050,16 +1078,14 @@ class Engine:
                 raise CommitError(
                     "Git did not create the commit. Nothing was committed.\n" + result.detail
                 )
-            oid = self.git.run(root, "rev-parse", "HEAD").require().stdout.decode().strip()
-            short = (
-                self.git.run(root, "rev-parse", "--short", "HEAD").require().stdout.decode().strip()
-            )
-            remaining = self._listed(
-                root, ("diff", "--name-only", "-z", "--no-renames", "HEAD"), plan.paths
+            oid, short, remaining = together(
+                lambda: self.git.run(root, "rev-parse", "HEAD").require(),
+                lambda: self.git.run(root, "rev-parse", "--short", "HEAD").require(),
+                lambda: self._listed(root, AGAINST_HEAD, plan.paths),
             )
             return Committed(
-                oid,
-                short,
+                oid.stdout.decode().strip(),
+                short.stdout.decode().strip(),
                 plan.branch,
                 text.split("\n", 1)[0],
                 not remaining,
@@ -1074,12 +1100,13 @@ class Engine:
 
     def unpushed(self, root: Path, branch: str) -> tuple[str, int]:
         """The upstream of a branch and how many commits it is missing."""
-        name = self.git.run(
-            root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", f"{branch}@{{upstream}}"
+        server = f"{branch}@{{upstream}}"
+        name, count = together(
+            lambda: self.git.run(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", server),
+            lambda: self.git.run(root, "rev-list", "--count", f"{server}..{branch}", "--"),
         )
         if name.code:
             return "", 0
-        count = self.git.run(root, "rev-list", "--count", f"{branch}@{{upstream}}..{branch}", "--")
         ahead = int(count.stdout) if count.code == 0 else 0
         return name.stdout.decode("utf-8", "replace").strip(), ahead
 
@@ -1120,7 +1147,12 @@ class Engine:
 
     def push(self, root: Path, expected: str = "") -> Pushed:
         """Push the current branch to its upstream. Never forces and never sets an upstream."""
-        repo = self.repo_state(root)
+        repo, upstream = together(
+            lambda: self.repo_state(root),
+            lambda: self.git.run(
+                root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
+            ),
+        )
         branch = repo.branch.decode("utf-8", "replace").strip()
         if not branch:
             raise CommitError("HEAD is detached, so there is no branch to push.")
@@ -1129,9 +1161,6 @@ class Engine:
                 f"The repository is on {branch} now, but the commit is on {expected}. "
                 f"Switch back to {expected} first."
             )
-        upstream = self.git.run(
-            repo.root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
-        )
         if upstream.code:
             raise CommitError(
                 f"{branch} has no upstream branch yet. Publish it once from your Git client, "
@@ -1203,13 +1232,17 @@ class Engine:
                 ) from exc
             # backup compression takes time; check again immediately before writing
             try:
-                changed = (
-                    self.repo_state(review.repo.root) != review.repo
-                    or snapshot(review.repo.root, review.patch.paths) != review.before
-                    or self.attributes(
+                state, rules = together(
+                    lambda: self.repo_state(review.repo.root),
+                    lambda: self.attributes(
                         review.repo.root, review.patch, filters=review.repo.filter_drivers
-                    )
-                    != review.attribute_digest
+                    ),
+                )
+                # the files last, so nothing is asked between this and the write
+                changed = (
+                    state != review.repo
+                    or rules != review.attribute_digest
+                    or snapshot(review.repo.root, review.patch.paths) != review.before
                 )
             except (OSError, PatchError) as exc:
                 raise ApplyError(

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
@@ -45,41 +46,18 @@ COL_PATH, COL_UPDATES, COL_ONLY = range(3)
 PAGES = ("General", "Commit", "Repositories", "System")
 OPTION_GROUPS = (
     (
-        "Before apply",
+        "Before applying",
         "check-circle",
-        (
-            (
-                "confirm_when_reviewed",
-                "Confirm when all files are reviewed",
-                "Ticks the review box once every change was on screen. Apply still needs your click.",
-            ),
-        ),
+        (("confirm_when_reviewed", "Tick the review box for me when I have seen all changes"),),
     ),
     (
-        "After apply",
+        "After applying",
         "commit",
         (
-            (
-                "commit_after_apply",
-                "Commit after apply",
-                "Uses the message from the Commit tab and includes only the patch's files.",
-            ),
-            (
-                "push_after_commit",
-                "Push after commit",
-                "Runs a plain git push to the branch's upstream. Never forces. Needs the switch above.",
-            ),
-            (
-                "close_after_apply",
-                "Close when done",
-                "Closes a patch once it is committed and pushed. Errors and required to-dos "
-                "keep it open.",
-            ),
-            (
-                "copy_commit_on_apply",
-                "Copy the commit message after apply",
-                "For committing in another Git client.",
-            ),
+            ("commit_after_apply", "Commit right after applying the patch"),
+            ("push_after_commit", "Push right after the commit"),
+            ("close_after_apply", "Close the tab when the patch is committed and pushed"),
+            ("copy_commit_on_apply", "Copy the commit message after applying the patch"),
         ),
     ),
 )
@@ -145,13 +123,16 @@ class SettingsDialog(QDialog):
         git_row = QHBoxLayout()
         current = window.engine.git.executable if window.engine else ""
         self.git_path = QLineEdit(store.get("git", current) or current)
-        self.git_path.setPlaceholderText("Found automatically when empty")
+        self.git_path.setPlaceholderText(
+            "Found automatically when empty"
+            if window.engine
+            else "Git was not found. Choose git.exe with Browse."
+        )
         browse = QPushButton(icons.icon("folder"), " Browse…")
         browse.clicked.connect(self._choose_git)
         git_row.addWidget(self.git_path, 1)
         git_row.addWidget(browse)
         layout.addLayout(git_row)
-        layout.addWidget(_note(window.git_version or "Git was not found."))
 
         layout.addWidget(_heading("Review", "columns"))
         grid = QGridLayout()
@@ -171,33 +152,42 @@ class SettingsDialog(QDialog):
         layout.addLayout(grid)
 
         layout.addWidget(_heading("Editor", "code"))
-        editor_row = QHBoxLayout()
+        rows = QGridLayout()
+        rows.setHorizontalSpacing(10)
+        rows.setVerticalSpacing(8)
+        rows.setColumnStretch(1, 1)
         self.editor = QComboBox()
         for key, label in PRESETS:
             self.editor.addItem(label, key)
         self.editor.setCurrentIndex(max(0, self.editor.findData(store.get("editor", "auto"))))
-        editor_row.addWidget(QLabel("Open files with"))
-        editor_row.addWidget(self.editor, 1)
-        layout.addLayout(editor_row)
+        rows.addWidget(QLabel("Open files with"), 0, 0)
+        rows.addWidget(self.editor, 0, 1)
         self.editor_command = QLineEdit(store.get("editor_command", ""))
         self.editor_command.setPlaceholderText('"C:\\Tools\\editor.exe" --line {line} "{file}"')
         self.editor_command.setObjectName("search")
-        layout.addWidget(self.editor_command)
-        program_row = QHBoxLayout()
+        self.command_label = QLabel("Command")
+        rows.addWidget(self.command_label, 1, 0)
+        rows.addWidget(self.editor_command, 1, 1)
         self.editor_path = QLineEdit()
-        self.editor_path.setPlaceholderText("Found automatically when empty")
+        self._found_editor = ""
         self.editor_browse = QPushButton(icons.icon("folder"), " Browse…")
         self.editor_browse.clicked.connect(self._choose_editor)
         self.program_label = QLabel("Program")
-        program_row.addWidget(self.program_label)
+        rows.addWidget(self.program_label, 2, 0)
+        program_row = QHBoxLayout()
+        program_row.setSpacing(10)
         program_row.addWidget(self.editor_path, 1)
         program_row.addWidget(self.editor_browse)
-        layout.addLayout(program_row)
-        self.editor_note = _note()
-        layout.addWidget(self.editor_note)
+        rows.addLayout(program_row, 2, 1)
+        for part in (grid, rows):
+            part.setColumnMinimumWidth(0, self.fontMetrics().horizontalAdvance("Open files with"))
+        layout.addLayout(rows)
+        self.editor_problem = _note(name="warnNote")
+        layout.addWidget(self.editor_problem)
         self.editor.currentIndexChanged.connect(self._editor_selected)
-        self.editor_command.textChanged.connect(self._editor_changed)
+        self.editor_command.textChanged.connect(self._check_editor)
         self.editor_path.textChanged.connect(self._editor_path_changed)
+        self.editor_path.editingFinished.connect(self._show_program)
         layout.addStretch()
         self.pages.addTab(general, icons.icon("sliders"), "General")
 
@@ -205,13 +195,10 @@ class SettingsDialog(QDialog):
         self.options = {}
         for title, icon_name, switches in OPTION_GROUPS:
             layout.addWidget(_heading(title, icon_name))
-            for key, text, detail in switches:
+            for key, text in switches:
                 box = QCheckBox(text)
                 box.setChecked(store.get(key, key == "copy_commit_on_apply") is True)
                 layout.addWidget(box)
-                hint = _note(detail)
-                hint.setContentsMargins(24, 0, 0, 4)
-                layout.addWidget(hint)
                 self.options[key] = box
                 box.toggled.connect(lambda on, key=key: self._link_options(key, on))
         layout.addStretch()
@@ -220,20 +207,15 @@ class SettingsDialog(QDialog):
         repositories, layout = _page()
         self.repo_heading = _heading("Saved repositories", "repo")
         layout.addWidget(self.repo_heading)
-        layout.addWidget(
-            _note(
-                "Check for updates asks the server for new commits before a patch is applied. "
-                "Only apply is for repositories you commit and push in another program, such as "
-                "Visual Studio.",
-                "dim",
-            )
-        )
         self.repo_list = QTreeWidget()
         self.repo_list.setObjectName("repoChoices")
         self.repo_list.setMinimumHeight(220)
         self.repo_list.setIconSize(QSize(14, 14))
         self.repo_list.setRootIsDecorated(False)
         self.repo_list.setHeaderLabels(["Repository", "Check for updates", "Only apply"])
+        titles = self.repo_list.headerItem()
+        titles.setToolTip(COL_UPDATES, "Look for new commits on the server before applying")
+        titles.setToolTip(COL_ONLY, "You commit and push in another program")
         header = self.repo_list.header()
         header.setStretchLastSection(False)
         header.setSectionsMovable(False)
@@ -244,60 +226,60 @@ class SettingsDialog(QDialog):
         self.repo_list.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         layout.addWidget(self.repo_list, 1)
         repo_buttons = QHBoxLayout()
-        self.forget = QPushButton(icons.icon("trash"), " Forget selected")
-        self.forget.clicked.connect(self._forget_selected)
-        self.forget_missing = QPushButton(icons.icon("x-circle"), " Forget missing folders")
-        self.forget_missing.clicked.connect(self._forget_missing)
-        repo_buttons.addWidget(self.forget)
-        repo_buttons.addWidget(self.forget_missing)
+        self.remove_repo = QPushButton(icons.icon("trash"), " Remove")
+        self.remove_repo.setToolTip("Take them off this list. The folders stay.")
+        self.remove_repo.clicked.connect(self._remove_selected)
+        self.remove_missing = QPushButton(icons.icon("x-circle"), " Remove missing folders")
+        self.remove_missing.clicked.connect(self._remove_missing)
+        repo_buttons.addWidget(self.remove_repo)
+        repo_buttons.addWidget(self.remove_missing)
         repo_buttons.addStretch()
         layout.addLayout(repo_buttons)
         self._elsewhere = {path_key(path): path for path in window.elsewhere_repos()}
         self._unchecked = {path_key(path): path for path in window.unchecked_repos()}
+        self.repo_list.itemSelectionChanged.connect(
+            lambda: self.remove_repo.setEnabled(bool(self.repo_list.selectedItems()))
+        )
         self._fill_repos()
         self.repo_list.itemChanged.connect(self._repo_ticked)
         self.pages.addTab(repositories, icons.icon("repo"), "Repositories")
 
         system, layout = _page()
-        layout.addWidget(_heading("Explorer context menu", "plug"))
+        layout.addWidget(_heading('Show "Open with Patch2Repo" when you right-click', "plug"))
         state, detail = window.integration_state()
-        layout.addWidget(_note("Show Open with Patch2Repo when you right-click:", "dim"))
+        self._menu_installed = state in ("installed", "broken")
+        self._told = False
         self.menu_kinds = {}
         chosen = window.menu_kinds()
         for kind in KINDS:
             box = QCheckBox(KIND_LABELS[kind])
             box.setChecked(kind in chosen)
             box.setEnabled(sys.platform == "win32")
+            box.clicked.connect(self._tell_when)
             layout.addWidget(box)
             self.menu_kinds[kind] = box
-        self.integration_note = _note(detail, "dim")
-        layout.addWidget(self.integration_note)
+        if state == "broken":
+            layout.addWidget(_note(detail, "warnNote"))
         integration = QHBoxLayout()
-        self.install = QPushButton(icons.icon("plug", "signal"), " Install / repair")
-        self.remove = QPushButton(icons.icon("unplug"), " Remove menu")
+        self.install = QPushButton(
+            icons.icon("plug", "signal"), " Repair" if self._menu_installed else " Install"
+        )
+        self.remove = QPushButton(icons.icon("unplug"), " Remove")
         self.install.clicked.connect(lambda: window._integration(True, self, self._chosen_kinds()))
         self.remove.clicked.connect(lambda: window._integration(False, self))
+        self.install.setEnabled(sys.platform == "win32")
+        self.remove.setEnabled(sys.platform == "win32" and self._menu_installed)
         for button in (self.install, self.remove):
-            button.setEnabled(sys.platform == "win32")
             integration.addWidget(button)
         integration.addStretch()
         layout.addLayout(integration)
-        if state in ("installed", "broken"):
-            layout.addWidget(_note("Changes to these switches take effect when you save."))
-        layout.addWidget(_heading("Data", "folder"))
-        layout.addWidget(
-            _note(
-                "Settings, saved repositories, recovery copies and the application log live here.",
-                "dim",
-            )
-        )
+        layout.addWidget(_heading("Where Patch2Repo keeps its files", "folder"))
         data_row = QHBoxLayout()
-        path = QLabel(str(window.store.folder))
-        path.setObjectName("mono")
-        path.setWordWrap(True)
-        path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        path = QLineEdit(str(window.store.folder))
+        path.setReadOnly(True)
+        path.setCursorPosition(0)
         data_row.addWidget(path, 1)
-        data = QPushButton(icons.icon("folder"), " Open data folder")
+        data = QPushButton(icons.icon("folder"), " Open folder")
         data.clicked.connect(window.open_data_folder)
         data_row.addWidget(data)
         layout.addLayout(data_row)
@@ -340,48 +322,66 @@ class SettingsDialog(QDialog):
 
     def _editor_selected(self, *_):
         key = self.editor.currentData()
-        detected = key in DETECTED
-        self.editor_command.setVisible(key == "custom")
-        for widget in (self.program_label, self.editor_path, self.editor_browse):
-            widget.setVisible(detected)
-        self.editor_path.blockSignals(True)
-        self.editor_path.setText(self._editor_paths.get(key, "") if detected else "")
-        self.editor_path.blockSignals(False)
-        self._editor_changed()
+        custom = key == "custom"
+        for widget in (self.command_label, self.editor_command):
+            widget.setVisible(custom)
+        for widget in (self.program_label, self.editor_path):
+            widget.setVisible(not custom)
+        self.editor_browse.setVisible(key in DETECTED)
+        self.editor_path.setReadOnly(key not in DETECTED)
+        self.editor_path.setPlaceholderText(
+            "Not found. Choose the program with Browse."
+            if key in DETECTED
+            else "No editor was found on this computer."
+        )
+        found = None if custom else resolve_editor(key, "", self._other_paths(key))
+        self._found_editor = found.executable if found else ""
+        self._show_program()
+
+    def _other_paths(self, key: str) -> dict:
+        """Auto picks between all editors, so it knows the chosen files too."""
+        return self._editor_paths if key not in DETECTED else {}
+
+    def _show_program(self):
+        """The program in use: the chosen file, otherwise the one that was found."""
+        chosen = self._editor_paths.get(self.editor.currentData(), "")
+        with QSignalBlocker(self.editor_path):
+            self.editor_path.setText(chosen or self._found_editor)
+            self.editor_path.setCursorPosition(0)
+        self._check_editor()
 
     def _editor_path_changed(self, text):
         key = self.editor.currentData()
         if key in DETECTED:
             value = text.strip().strip('"')
-            if value:
+            # a program that was found is looked up again next time, because it may move
+            if value and value != self._found_editor:
                 self._editor_paths[key] = value
             else:
                 self._editor_paths.pop(key, None)
-        self._editor_changed()
+        self._check_editor()
 
-    def _editor_changed(self, *_):
+    def _check_editor(self, *_):
         key = self.editor.currentData()
+        problem = ""
         chosen = self._editor_paths.get(key, "")
         if key in DETECTED and chosen and not Path(chosen).is_file():
-            self.editor_note.setText(f"This file does not exist: {chosen}")
-            return
-        try:
-            editor = resolve_editor(key, self.editor_command.text(), self._editor_paths)
-        except ValueError as exc:
-            self.editor_note.setText(str(exc))
-            return
-        if editor:
-            self.editor_note.setText(f"Uses {editor.label}: {editor.executable}")
+            problem = "This file does not exist."
         elif key == "custom":
-            self.editor_note.setText(
-                "Enter a command. {file} and {line} are replaced when opening."
+            try:
+                resolve_editor(key, self.editor_command.text())
+            except ValueError as exc:
+                problem = str(exc)
+        self.editor_problem.setText(problem)
+        self.editor_problem.setVisible(bool(problem))
+
+    def _tell_when(self):
+        """Once per visit: the switches wait for Save."""
+        if self._menu_installed and not self._told:
+            self._told = True
+            QMessageBox.information(
+                self, "Right-click menu", "The right-click menu changes after you click Save."
             )
-        elif key in DETECTED:
-            self.editor_note.setText(
-                f"{LABELS[key]} was not found on this computer. Choose its program file with Browse."
-            )
-        else:
-            self.editor_note.setText("Not found on this computer.")
 
     def _repo_ticked(self, item, column):
         path = item.data(COL_PATH, Qt.ItemDataRole.UserRole)
@@ -418,25 +418,25 @@ class SettingsDialog(QDialog):
             self.repo_list.addTopLevelItem(item)
         blocker.unblock()
         heading = self.repo_heading.findChild(QLabel, "cardTitle")
-        heading.setText(f"Saved repositories  ({len(repos)})")
-        self.forget.setEnabled(bool(repos))
-        self.forget_missing.setEnabled(any(not Path(p).is_dir() for p in repos))
+        heading.setText(f"Saved repositories: {len(repos)}")
+        self.remove_repo.setEnabled(False)
+        self.remove_missing.setEnabled(any(not Path(p).is_dir() for p in repos))
 
-    def _forget(self, paths):
+    def _remove_repos(self, paths):
         if paths and self.window._forget_repos(paths):
             for path in paths:
                 self._elsewhere.pop(path_key(path), None)
                 self._unchecked.pop(path_key(path), None)
             self._fill_repos()
 
-    def _forget_selected(self):
+    def _remove_selected(self):
         chosen = self.repo_list.selectedItems()
         paths = [item.data(COL_PATH, Qt.ItemDataRole.UserRole) for item in chosen]
-        self._forget(paths)
+        self._remove_repos(paths)
 
-    def _forget_missing(self):
+    def _remove_missing(self):
         paths = [p for p in self.window.saved_repos() if not Path(p).is_dir()]
-        self._forget(paths)
+        self._remove_repos(paths)
 
     def _chosen_kinds(self) -> list[str]:
         return [kind for kind, box in self.menu_kinds.items() if box.isChecked()]

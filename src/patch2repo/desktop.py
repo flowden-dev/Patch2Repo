@@ -12,6 +12,19 @@ from pathlib import Path, PureWindowsPath
 APP_ID = "Patch2Repo.Desktop"
 
 
+def shorten_waits() -> bool:
+    """Windows rounds short waits up to about 15 ms, also those of a thread that waits for its
+    turn. This lets them end on time until the process ends."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    try:
+        return ctypes.WinDLL("winmm").timeBeginPeriod(1) == 0
+    except (OSError, AttributeError):
+        return False
+
+
 def set_app_id() -> None:
     """Group taskbar buttons under the app's own icon instead of pythonw's."""
     if sys.platform == "win32":

@@ -80,14 +80,14 @@ def _code_html(text: str, language: str = "") -> str:
     for line, spans in zip(text.split("\n"), spans_for_language(text, language), strict=False):
         raw = line.encode("utf-16-le")
         out, position = [], 0
-        for span in spans:
-            start, end = span.start * 2, (span.start + span.length) * 2
+        for begin, length, color, bold, italic in spans:
+            start, end = begin * 2, (begin + length) * 2
             out.append(html.escape(raw[position:start].decode("utf-16-le")))
             piece = html.escape(raw[start:end].decode("utf-16-le"))
-            style = f"color:{span.color}"
-            if span.bold:
+            style = f"color:{color}"
+            if bold:
                 style += ";font-weight:600"
-            if span.italic:
+            if italic:
                 style += ";font-style:italic"
             out.append(f'<span style="{style}">{piece}</span>')
             position = end

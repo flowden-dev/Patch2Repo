@@ -13,9 +13,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from . import cancel
 from .patch import PatchError
 
 HISTORY_LIMIT = 5000
@@ -46,6 +48,12 @@ def legacy_directory() -> Path:
 
 
 def path_key(path: Path | str) -> str:
+    return _path_key(str(path))
+
+
+@lru_cache(maxsize=1024)
+def _path_key(path: str) -> str:
+    # asked all the time by the window, and looking at the disk for it is slow on Windows
     return os.path.normcase(str(Path(path).resolve()))
 
 
@@ -271,9 +279,12 @@ class Store:
             found.append(HistoryEntry(**values))
         return found
 
+    def backups_imported(self) -> bool:
+        return bool(self.get("backups_imported", False))
+
     def import_backups(self) -> int:
         """Fill the history once from the recovery copies of earlier versions."""
-        if self.get("backups_imported", False):
+        if self.backups_imported():
             return 0
         with self.connect() as db:
             known = {row[0] for row in db.execute("SELECT backup FROM history")}
@@ -281,6 +292,7 @@ class Store:
         folder = self.folder / "backups"
         files = sorted(folder.glob("*.zip"), reverse=True) if folder.is_dir() else []
         for file in files[:HISTORY_LIMIT]:
+            cancel.check()
             if str(file) in known:
                 continue
             entry = _from_backup(file)

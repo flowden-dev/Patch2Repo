@@ -101,11 +101,18 @@ QMainWindow, QDialog {{ background: {C.VOID}; }}
 QLabel {{ background: transparent; }}
 
 QWidget#header {{ background: {C.PANEL}; border-bottom: 1px solid {C.LINE}; }}
-QWidget#strip {{ background: {C.VOID}; }}
+QWidget#strip, QWidget#compareBar {{ background: {C.VOID}; }}
+QWidget#compareBar QLabel {{ background: transparent; }}
+QWidget#sidebar {{ background: {C.PANEL}; }}
+QWidget#placeholder {{ background: {C.CODE}; }}
+QLabel#swatchOld {{ background: {C.REMOVED}; border-radius: 2px; }}
+QLabel#swatchNew {{ background: {C.ADDED}; border-radius: 2px; }}
 QWidget#dock {{ background: {C.PANEL}; border-top: 1px solid {C.LINE}; }}
 QLabel#wordmark {{ font-family: {m}; font-size: 13pt; font-weight: 700; color: {C.TEXT}; }}
 QLabel#version {{ font-family: {m}; font-size: 8pt; color: {C.DIM}; border: 1px solid {C.LINE_STRONG}; border-radius: 3px; padding: 1px 5px; }}
 QLabel#patchName {{ font-family: {m}; font-size: 10.5pt; font-weight: 700; color: {C.TEXT}; }}
+QLabel#warnNote {{ color: {C.AMBER}; }}
+QLabel#patchLine {{ font-family: {m}; font-size: 9.5pt; color: {C.DIM}; }}
 QLabel#patchMeta {{ font-family: {m}; font-size: 9pt; color: {C.DIM}; }}
 QLabel#noteTitle {{ color: {C.DIM}; }}
 QLabel#dim {{ color: {C.DIM}; }}
@@ -180,6 +187,7 @@ QLineEdit, QComboBox, QSpinBox, QFontComboBox {{ background: {C.RAISED}; color: 
 QLineEdit:hover, QComboBox:hover, QSpinBox:hover {{ border-color: {C.LINE_STRONG}; }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border-color: {C.SIGNAL_LINE}; }}
 QLineEdit:disabled, QComboBox:disabled {{ color: {C.FAINT}; background: {C.PANEL}; }}
+QLineEdit:read-only {{ color: {C.DIM}; background: {C.PANEL}; }}
 QLineEdit#search {{ font-family: {m}; padding: 0 6px; min-height: 28px; }}
 QLineEdit#search[missing="true"] {{ border-color: {C.REMOVED}; }}
 QLineEdit QToolButton {{ background: transparent; border: 0; padding: 0; min-height: 0; }}
@@ -228,6 +236,8 @@ QSplitter::handle {{ background: {C.LINE}; }}
 QSplitter::handle:horizontal {{ width: 1px; }}
 QSplitter::handle:vertical {{ height: 1px; }}
 QSplitter::handle:hover {{ background: {C.SIGNAL_LINE}; }}
+QSplitter#gap::handle {{ background: transparent; margin: 4px 0; }}
+QSplitter#gap::handle:hover {{ background: {C.SIGNAL_LINE}; }}
 
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 0; }}
 QScrollBar::handle:vertical {{ background: {C.LINE_STRONG}; min-height: 30px; border-radius: 3px; margin: 2px; }}

@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+## 1.10.0 (2026-12-25)
+
+### Added
+
+- Back and forward arrows in the windows for declarations and references. They go through the names you looked up in this patch, also with <kbd>Alt</kbd>+<kbd>←</kbd>, <kbd>Alt</kbd>+<kbd>→</kbd> and the side buttons of the mouse
+- These windows can be moved and resized. They open much larger and come back where you left them, with more room for the code than for the list
+- A right-click menu for names inside these windows
+- The files in **History** are a real list with language, folder and changed lines. Select files and press <kbd>Ctrl</kbd>+<kbd>C</kbd> to copy their paths
+
+### Changed
+
+- The window stays fluent while patches are applied, committed and pushed. Large files are compared in helper processes, and Git answers several questions at once
+- A push no longer holds up other repositories: you can apply and commit the next patch right away
+- You can read the code, change files and look up names while a patch is committed or pushed
+- **History** opens at once. Entries, recovery copies and commits come in while the window is open
+- In **History** the buttons are above the details of the patch
+- **Find usages** is now **Find references**
+- Settings explain themselves without the small print. The switches have clear names, the editor in use is shown in the field **Program**, and the Git version is only in About
+- Opening a bundle builds the tabs faster and one after another
+- The buttons above the code react to the mouse
+
+### Fixed
+
+- The saved code font was only used after opening Settings, not when a patch was opened
+- The windows for declarations and references and the editor for results ignored the code font
+
 ## 1.9.0 (2026-12-25)
 
 ### Added

@@ -7,6 +7,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
 
@@ -42,7 +43,7 @@ from .integration import (
     uninstall_menu,
     update_menu,
 )
-from .jobs import Job
+from .jobs import Job, Writer
 from .patch import Patch, PatchError
 from .review import TAB_COMMIT, TAB_COMPARE, TAB_LOG, TAB_NOTES, TAB_SOURCE, ReviewTab
 from .review import same_root as _same_root
@@ -88,7 +89,7 @@ KEYS = {
     "copy_commit": "Ctrl+Shift+C",
     "confirm": "Alt+R",
     "declaration": "F12",
-    "usages": "Shift+F12",
+    "references": "Shift+F12",
     "remark": "Ctrl+M",
     "copy_remarks": "Ctrl+Shift+M",
     "cleanup": "Ctrl+Shift+K",
@@ -112,11 +113,18 @@ WATCH_INTERVAL = 1500
 UPDATE_MEMORY = 30.0
 UPDATE_RECHECK = 120.0
 OPTIONS = (
-    ("confirm_when_reviewed", "Confirm when all files are reviewed", False),
-    ("commit_after_apply", "Commit after apply", False),
-    ("push_after_commit", "Push after commit", False),
-    ("close_after_apply", "Close when done", False),
+    ("confirm_when_reviewed", "Tick the review box for me when I have seen all changes", False),
+    ("commit_after_apply", "Commit right after applying the patch", False),
+    ("push_after_commit", "Push right after the commit", False),
+    ("close_after_apply", "Close the tab when the patch is committed and pushed", False),
 )
+
+
+@dataclass
+class HistoryNote:
+    """A line of the history. Its number is known once it is saved."""
+
+    id: int = 0
 
 
 def short_name(name: str) -> str:
@@ -133,6 +141,7 @@ class MainWindow(QMainWindow):
         self.engine: Engine | None = None
         self.git_version = ""
         self._git_searched = False
+        self.writer = Writer(self)
         self._job: Job | None = None
         self._job_vital = False
         self._retired: dict[Job, tuple[str, str]] = {}
@@ -143,6 +152,7 @@ class MainWindow(QMainWindow):
         self.raw_markdown = False
         self._closing_done = False
         self._options = {key: store.get(key, default) is True for key, _, default in OPTIONS}
+        self._places = places if isinstance(places := store.get("places", {}), dict) else {}
         self._elsewhere = self._read_paths("commit_elsewhere")
         self._unchecked = self._read_paths("skip_update_check")
         self._update_states: dict[str, tuple[UpdateState, float]] = {}
@@ -403,7 +413,11 @@ class MainWindow(QMainWindow):
             "declaration",
         )
         self._action(
-            menu, "Find usages", KEYS["usages"], lambda: self._ask_code("usages"), "usages"
+            menu,
+            "Find references",
+            KEYS["references"],
+            lambda: self._ask_code("references"),
+            "references",
         )
         self._action(
             menu,
@@ -653,7 +667,7 @@ class MainWindow(QMainWindow):
 
     # history
 
-    def record_apply(self, tab, review, backup) -> int:
+    def record_apply(self, tab, review, backup) -> HistoryNote:
         patch = review.patch
         subject = tab.subject()
         entry = HistoryEntry(
@@ -667,18 +681,22 @@ class MainWindow(QMainWindow):
             removed=sum(change.removed for change in patch.files),
             backup=str(backup),
         )
-        try:
-            return self.store.add_history(entry)
-        except Exception as exc:
-            self._history_failed(tab, exc)
-            return 0
+        note = HistoryNote()
+
+        def save():
+            note.id = self.store.add_history(entry)
+
+        self.writer.add(save, lambda error: self._history_failed(tab, error))
+        return note
 
     def recorded_applies(self, root, patch) -> list[tuple[int, Path]]:
-        """Recovery copies that may belong to a patch that was opened again, newest first."""
+        """Recovery copies that may belong to a patch that was opened again, newest first.
+        Reads the whole history, so call it from a job."""
         try:
+            self.writer.settle()
             entries = self.store.history()
         except Exception as exc:
-            self._history_failed(None, exc)
+            logging.getLogger("patch2repo").warning("History: %s", exc)
             return []
         return [
             (entry.id, Path(entry.backup))
@@ -686,13 +704,16 @@ class MainWindow(QMainWindow):
             if entry.patch == patch.name and not entry.undone and _same_root(entry.repository, root)
         ][:5]
 
-    def update_history(self, number: int, **changes):
-        if not number:
+    def update_history(self, note: HistoryNote | int, **changes):
+        if not note:
             return
-        try:
-            self.store.update_history(number, **changes)
-        except Exception as exc:
-            self._history_failed(self.current_tab(), exc)
+
+        def save():
+            number = note.id if isinstance(note, HistoryNote) else note
+            if number:
+                self.store.update_history(number, **changes)
+
+        self.writer.add(save, lambda error: self._history_failed(self.current_tab(), error))
 
     @staticmethod
     def _history_failed(tab, error):
@@ -703,10 +724,6 @@ class MainWindow(QMainWindow):
     def show_history(self):
         from .history import HistoryDialog
 
-        try:
-            self.store.import_backups()
-        except Exception as exc:
-            self._history_failed(self.current_tab(), exc)
         dialog = HistoryDialog(self)
         dialog.exec()
         dialog.deleteLater()
@@ -758,6 +775,12 @@ class MainWindow(QMainWindow):
 
         self.stop_code_tools(str(root))
         self._run(f"Undoing {entry.patch}…", lambda: engine.undo(backup), done, failed)
+
+    def changes_files(self, root) -> bool:
+        """Something writes files of this repository right now. Commits and pushes do not."""
+        return (self._job is not None and self._job_vital) or any(
+            tab.changes_files() and _same_root(tab.target(), root) for tab in self.tabs()
+        )
 
     def stop_code_tools(self, root: str):
         """Nothing may hold a file open while Git writes to the same repository."""
@@ -1009,12 +1032,36 @@ class MainWindow(QMainWindow):
             action()
             return True
         except Exception as exc:
-            tab = self.current_tab()
-            if tab is not None:
-                tab.diagnostics.appendPlainText(f"Preferences could not be saved: {exc}")
-            self._status(f"Preferences could not be saved: {exc}", "error")
-            QMessageBox.warning(self, "Preferences could not be saved", str(exc))
+            self._save_failed(exc)
             return False
+
+    def save_later(self, action):
+        """Like save, for things nobody waits for."""
+        self.writer.add(action, self._save_failed)
+
+    def place(self, name: str, count: int = 4) -> tuple[int, ...] | None:
+        """Position and size of a small window, as the user left it."""
+        numbers = self._places.get(name)
+        if isinstance(numbers, list) and len(numbers) == count:
+            if all(type(number) is int and abs(number) < 100_000 for number in numbers):
+                return tuple(numbers)
+        return None
+
+    def keep_place(self, name: str, numbers: list[int]):
+        if self._places.get(name) != numbers:
+            self._places[name] = numbers
+            places = dict(self._places)
+            self.writer.add(
+                lambda: self.store.set("places", places),
+                lambda error: logging.getLogger("patch2repo").warning("Window place: %s", error),
+            )
+
+    def _save_failed(self, error):
+        tab = self.current_tab()
+        if tab is not None:
+            tab.diagnostics.appendPlainText(f"Preferences could not be saved: {error}")
+        self._status(f"Preferences could not be saved: {error}", "error")
+        QMessageBox.warning(self, "Preferences could not be saved", str(error))
 
     def git_missing(self) -> bool:
         return self.engine is None and self._git_searched
@@ -1042,13 +1089,15 @@ class MainWindow(QMainWindow):
             and self._batch is None
             and not self._loads
             and not self._update_jobs
+            and not self.writer.busy
             and all(tab.idle() for tab in self.tabs())
         )
 
     # coordination between tabs
 
     def may_start(self, tab, kind: str, root: str) -> bool:
-        """Writes run alone per repository; scans wait for writes to finish."""
+        """Writes run alone per repository, so a push here does not hold up an apply elsewhere.
+        Scans read every repository and wait for all writes."""
         if self._job is not None:
             return False
         if kind == "local":
@@ -1073,8 +1122,9 @@ class MainWindow(QMainWindow):
                 continue
             other_kind, other_root = scope
             if kind == "write":
-                if other_kind in ("write", "scan") or (
-                    other_kind != "check" and _same_root(other_root, root)
+                if other_kind == "scan" or (
+                    other_kind != "check"
+                    and (not root or not other_root or _same_root(other_root, root))
                 ):
                     return False
             elif kind == "scan":
@@ -1085,6 +1135,10 @@ class MainWindow(QMainWindow):
             elif other_kind == "write" and (not root or _same_root(other_root, root)):
                 return False
         return True
+
+    def retire(self, job: Job):
+        """Take over a cancelled read of a window that closes."""
+        self._retire([(job, "read", "")])
 
     def _retire(self, jobs):
         """Let cancelled reads end in the background, detached from their closed tab."""
@@ -1574,37 +1628,51 @@ class MainWindow(QMainWindow):
         def finished():
             if job.abandoned:
                 return
-            self._loader = None
             if job.error is not None:
                 message = str(job.error).splitlines()[0]
                 logging.getLogger("patch2repo").warning("Open %s: %s", path, job.error)
                 self._status(message, "error")
+                self._loaded(job)
             else:
-                self._opened(job.value, path)
-            job.deleteLater()
-            self._load_next()
+                self._open_each(job, self._opened(job.value, path))
 
         job.finished.connect(finished)
         self._update_chrome()
         job.start()
 
+    def _loaded(self, job: Job):
+        self._loader = None
+        job.deleteLater()
+        self._load_next()
+
+    def _open_each(self, job: Job, steps):
+        """Building a tab takes a moment, so the window gets a turn between two of them."""
+        if job.abandoned:
+            return
+        if next(steps, None) is None:
+            self._loaded(job)
+        else:
+            QTimer.singleShot(0, lambda: self._open_each(job, steps))
+
     def _opened(self, expanded: Expanded, path: Path):
+        """Opens one patch per step."""
         first = None
         skipped = 0
         for source in expanded.sources:
-            existing = next(
+            tab = next(
                 (t for t in self.tabs() if t.source.key == source.key and not t.finished()), None
             )
-            if existing is not None:
-                first = first or existing
-                continue
-            if self.tab_count() >= MAX_TABS:
+            known = tab is not None
+            if not known and self.tab_count() >= MAX_TABS:
                 skipped += 1
                 continue
-            tab = self._add_tab(source)
-            first = first or tab
-        if first is not None:
-            self.select_tab(first)
+            tab = tab or self._add_tab(source)
+            if first is None:
+                first = tab
+                self.select_tab(tab)
+            if not known:
+                yield True
+        if self._index_of(first) >= 0:
             for warning in expanded.warnings:
                 first.diagnostics.appendPlainText(warning)
             note = ""
@@ -1818,7 +1886,8 @@ class MainWindow(QMainWindow):
         )
         code = (
             ("declaration", "Show declaration", KEYS["declaration"]),
-            ("usages", "Find usages", KEYS["usages"]),
+            ("references", "Find references", KEYS["references"]),
+            ("arrow-left", "Back and forward in names", "Alt+← →"),
             ("comment-plus", "Comment on this line", KEYS["remark"]),
             ("comments", "Copy your comments", KEYS["copy_remarks"]),
             ("comment-off", "Remove new code comments", KEYS["cleanup"]),
@@ -1945,4 +2014,5 @@ class MainWindow(QMainWindow):
             job.token.cancel()
         for job in jobs:
             job.wait()
+        self.writer.finish()
         event.accept()

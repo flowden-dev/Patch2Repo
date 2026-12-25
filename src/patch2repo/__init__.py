@@ -1,3 +1,3 @@
 """Patch2Repo: review Git patches, apply them safely and commit them."""
 
-__version__ = "1.9.0"
+__version__ = "1.10.0"

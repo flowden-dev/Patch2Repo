@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from math import ceil
 
 from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QScrollBar,
@@ -95,7 +95,7 @@ class ChangeOverview(QScrollBar):
         self.editor = editor
         self.data = OverviewData()
         self._dragging = False
-        self._paint_markers: tuple[tuple[QRect, str], ...] | None = None
+        self._strip: QPixmap | None = None
         self.setObjectName("changeOverview")
         self.setFixedWidth(OVERVIEW_WIDTH)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -106,7 +106,7 @@ class ChangeOverview(QScrollBar):
     def set_data(self, data: OverviewData):
         self.data = data
         self._dragging = False
-        self._paint_markers = None
+        self._strip = None
         self.setEnabled(data.rows > 0)
         self.setAccessibleDescription(
             f"{len(data.blocks)} change blocks. Red: removed; green: added. "
@@ -176,33 +176,44 @@ class ChangeOverview(QScrollBar):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        painter = QPainter(self)
         track = self.track_rect()
         if self.data.rows == 0 or track.height() <= 0:
             return
+        # scrolling repaints this often, so everything that stays is drawn once
+        if self._strip is None or self._strip.devicePixelRatio() != self.devicePixelRatioF():
+            self._strip = self._draw_strip(track)
+        painter = QPainter(self)
+        painter.drawPixmap(0, 0, self._strip)
+        if self.hasFocus():
+            painter.setPen(QColor(C.SIGNAL))
+            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        painter.end()
+
+    def _draw_strip(self, track: QRect) -> QPixmap:
+        ratio = self.devicePixelRatioF()
+        strip = QPixmap(self.size() * ratio)
+        strip.setDevicePixelRatio(ratio)
+        strip.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(strip)
         # ruler ticks every tenth of the file, like a caliper scale
         painter.setPen(QColor(C.LINE_STRONG))
         for step in range(1, 10):
             y = track.top() + track.height() * step // 10
             painter.drawLine(track.left(), y, track.left() + (4 if step == 5 else 2), y)
-        # cache/deduplicate sub-pixel runs so repaint work is bounded by rail height
-        if self._paint_markers is None:
-            rects = {
-                (r.x(), r.y(), r.width(), r.height(), marker.kind)
-                for marker in self.data.markers
-                if not (r := self._marker_rect(marker, track)).isEmpty()
-            }
-            self._paint_markers = tuple(
-                (QRect(x, y, w, h), kind) for x, y, w, h, kind in sorted(rects)
-            )
-        for rect, kind in self._paint_markers:
-            painter.fillRect(rect, QColor(REMOVED_COLOR if kind == "removed" else ADDED_COLOR))
-        if self.hasFocus():
-            painter.setPen(QColor(C.SIGNAL))
-            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        # runs below one pixel fall together
+        marks = {
+            (r.x(), r.y(), r.width(), r.height(), marker.kind)
+            for marker in self.data.markers
+            if not (r := self._marker_rect(marker, track)).isEmpty()
+        }
+        colors = {"removed": QColor(REMOVED_COLOR), "added": QColor(ADDED_COLOR)}
+        for x, y, width, height, kind in sorted(marks):
+            painter.fillRect(x, y, width, height, colors[kind])
+        painter.end()
+        return strip
 
     def resizeEvent(self, event):
-        self._paint_markers = None
+        self._strip = None
         super().resizeEvent(event)
 
     def mousePressEvent(self, event):
@@ -265,7 +276,7 @@ class ChangeOverview(QScrollBar):
         if event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
             self.update()
         if event.type() in (QEvent.Type.StyleChange, QEvent.Type.FontChange):
-            self._paint_markers = None
+            self._strip = None
             self.update()
         return super().event(event)
 

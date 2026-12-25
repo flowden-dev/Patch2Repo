@@ -98,7 +98,7 @@ Before announcing a Windows release, check on Windows 10 x64:
 9. Remove integration; check default associations, unrelated shortcuts and repositories remain intact
 10. Build and smoke-test the EXE; open it interactively and inspect syntax highlighting
 11. Review a repository inside a OneDrive folder; confirm ordinary files are not reported as links
-12. On a machine with only Visual Studio's Git, confirm Git is found and Settings shows its version
+12. On a machine with only Visual Studio's Git, confirm Git is found and About shows its version
 13. Open in editor with Auto, Visual Studio, VS Code and Notepad++ (installer, portable copy chosen
     with Browse); run `Uninstall-Windows.cmd` with the app open and closed
 14. Confirm the Explorer entry reads Open with Patch2Repo on patch files, ZIP archives and folders;
@@ -129,7 +129,7 @@ Open a patch with a README that has images, tables and badges. Compare the forma
 file and confirm the preview follows the cursor.
 
 Open a ZIP with patches for two repositories and click the main button in each tab. Both
-must be committed and pushed. Repeat with Commit after apply off, close the window after the
+must be committed and pushed. Repeat with the commit switch off, close the window after the
 apply, open the ZIP again and finish with Commit all.
 
 Open a ZIP with three patches for one repository. Click the main button in each tab without
@@ -144,7 +144,7 @@ it in Visual Studio; its tab must then close by itself.
 
 Apply patches for two repositories, commit one in Visual Studio and one in GitHub Desktop.
 Both tabs must offer Push without a click, and Push all must push both. Push one from GitHub
-Desktop and confirm that its tab closes when Close when done is on.
+Desktop and confirm that its tab closes when the switch for closing tabs is on.
 
 Let a second clone push a commit, then open a patch. The button must say Update 1. Try all
 three answers of the question, and Update with a file open in Visual Studio that the update
@@ -152,10 +152,16 @@ changes. Lock such a file with another program and confirm that nothing stays ha
 Disconnect the network and confirm that Apply asks instead of failing. Sign out of Git
 Credential Manager and click Not checked: its window must appear, but not when a patch opens.
 
+While a patch is applied, committed and pushed, go to the tab of another repository, step through its changes,
+scroll and apply it. Nothing may stutter, and it must not wait for the push. Task Manager shows one or two more
+processes of the app; they must be gone after the window is closed or ended in Task Manager.
+
+Open the history with several hundred recovery copies in the data folder: the window must appear at once.
+
 Push to a real remote and watch the bar at the bottom and the main button: both must keep
 moving until the push is done. Try to close the window during the push.
 
-Toggle Close when done, restart and confirm it is remembered. The tab must close
+Toggle the switch for closing tabs, restart and confirm it is remembered. The tab must close
 only after the push, or after the commit on a branch without an upstream. An applied patch
 without a commit and a failed check, apply, commit or push must remain visible. The window closes only
 when the last tab closes this way.
@@ -168,9 +174,12 @@ that line in the first instance, and its window must come to the front. Repeat w
 open in Visual Studio, with no instance running, and with a file that is already open. If Visual Studio
 runs as administrator and Patch2Repo does not, the file still opens, but the line may be lost.
 
-At 100%, 150% and 200% scaling and on a second screen, hover names near all edges of the window
-and open declarations and usages with Ctrl+click, the right mouse button, F12 and Shift+F12. The popup must stay inside the
-window and never cover the name. Esc must close it and return to the same place.
+At 100%, 150% and 200% scaling and on a second screen, hover names near all edges of the window: the
+card must stay inside it and never cover the name. Open declarations and references with Ctrl+click, the
+right mouse button, F12 and Shift+F12. Move the window by its title and resize it at every edge and corner.
+Close it, restart the app and confirm that it comes back at the same place, also on the second screen.
+Unplug that screen: the window must open on the first one. Go back and forward with the arrows, Alt+Left
+and Alt+Right, and the side buttons of the mouse. Esc must close it and return to the same place.
 
 Apply a patch, then click Undo apply with one of its files open in Visual Studio. Repeat with the
 file locked by another program: nothing may change. Undo from the history after closing the patch.

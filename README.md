@@ -25,7 +25,7 @@ Patch2Repo is a Windows app for working with `.patch` files. Open one from Explo
 - Shows a side-by-side diff with syntax highlighting and a map of all changes in the scrollbar
 - Shows Markdown files formatted, changes included, with a button for the raw text
 - Walks through every change, file and patch with a single button or <kbd>F8</kbd>
-- Explains the code while you review: hover a name for its declaration and comment, <kbd>Ctrl</kbd>+click to open it, and find every usage in the repository, including the places the patch does not touch
+- Explains the code while you review: hover a name for its declaration and comment, <kbd>Ctrl</kbd>+click to open it, and find every reference in the repository, including the places the patch does not touch
 - Collects your review comments and copies them as one message for the author of the patch
 - Takes out the code comments a patch adds, in one file or everywhere, without changing code
 - Applies, commits and pushes in one click, or step by step if you prefer
@@ -37,7 +37,7 @@ Patch2Repo is a Windows app for working with `.patch` files. Open one from Explo
 - Keeps a searchable history of applied patches with their commits
 - Opens files in Visual Studio, VS Code or Notepad++ at the line you are looking at
 
-![Usages of a function. An amber ring marks a place the patch does not change](docs/images/usages.png)
+![References of a function. An amber ring marks a place the patch does not change](docs/images/references.png)
 
 ## Get started
 
@@ -72,7 +72,7 @@ The app is written in Python with Qt (PySide6). Its Git engine contains no inter
 
 - Git does all the patching. A separate parser checks paths and the file list before anything is written.
 - The preview is built in a temporary folder with the repository's own line ending and encoding settings, so it matches what Apply writes.
-- Git runs in background threads. Jobs that write to the same repository wait for each other, and the window stays responsive.
+- Git runs in the background, several commands at a time, and large files are compared in helper processes, so the window stays responsive. Jobs that write to the same repository wait for each other.
 - CI runs the tests on Windows and Linux with Python 3.11, 3.12 and 3.13.
 
 The [architecture](docs/architecture.md) explains these parts in detail.

@@ -4,13 +4,14 @@ import zipfile
 
 import pytest
 from conftest import run
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtWidgets import QApplication, QDialog, QMenu
 from test_mouse_flow import report
 from test_review_workflow import wait_idle
 from test_ui import make_window, ready
 
-from patch2repo import dialogs
+from patch2repo import codetools, dialogs, peek
 from patch2repo.dialogs import CleanupDialog, ProblemDialog
 from patch2repo.patch import Patch
 from patch2repo.review import TAB_COMPARE, TAB_NOTES
@@ -116,27 +117,27 @@ def test_declaration_popup_opens_and_closes_with_a_key(qtbot, window):
     assert tab.current_change().path == "hub.cpp"
 
 
-def test_usages_mark_what_the_patch_leaves_alone(qtbot, window):
+def test_references_mark_what_the_patch_leaves_alone(qtbot, window):
     tab = show(qtbot, window, "hub.cpp")
-    popup = look_up(qtbot, tab, "usages", "record")
+    popup = look_up(qtbot, tab, "references", "record")
     assert popup.untouched_chip.text().strip() == "1 not changed"
     # it starts at the forgotten caller
     assert popup.current().path == "main.cpp"
     popup.untouched_chip.click()
-    assert [u.path for u in popup._usages()] == ["main.cpp"]
+    assert [u.path for u in popup._references()] == ["main.cpp"]
     assert "1 more in comments and text" not in popup.extra.text()
     # main.cpp is not part of the patch, so there is nothing to jump to
     assert not popup.go_button.isEnabled()
     assert popup.editor_button.isEnabled()
 
 
-def test_a_key_switches_between_declaration_and_usages(qtbot, window):
+def test_a_key_switches_between_declaration_and_references(qtbot, window):
     tab = show(qtbot, window, "hub.cpp")
     popup = look_up(qtbot, tab, "declaration", "record")
     name = popup.found.name
-    popup._asked("usages")
+    popup._asked("references")
     qtbot.waitUntil(lambda: answered(tab), timeout=10000)
-    assert (popup.mode, popup.found.name) == ("usages", name)
+    assert (popup.mode, popup.found.name) == ("references", name)
     popup._asked("declaration")
     qtbot.waitUntil(lambda: answered(tab), timeout=10000)
     assert (popup.mode, popup.found.name) == ("declaration", name)
@@ -147,9 +148,9 @@ def test_following_names_inside_the_popup_and_back(qtbot, window):
     popup = look_up(qtbot, tab, "declaration", "total +=")
     qtbot.waitUntil(lambda: bool(popup.code.lines) and popup.pages.currentIndex() == 0)
     row = next(i for i, line in enumerate(popup.code.lines) if "class Hub" in line.text)
-    popup._asked("usages", row, 7)
+    popup._asked("references", row, 7)
     qtbot.waitUntil(lambda: answered(tab) and popup.found.name == "Hub", timeout=10000)
-    assert popup.back_button.isVisibleTo(popup)
+    assert popup.back_button.isEnabled()
     popup.back()
     qtbot.waitUntil(lambda: popup.found.name == "total")
     # a keyword leads nowhere and keeps the place
@@ -157,6 +158,162 @@ def test_following_names_inside_the_popup_and_back(qtbot, window):
     popup._asked("declaration", row, 1)
     qtbot.waitUntil(lambda: "part of the language" in popup.extra.text(), timeout=10000)
     assert popup.found.name == "total"
+
+
+def follow(qtbot, tab, needle, what="declaration"):
+    """Look up a name inside the small window, like a click with Ctrl."""
+    popup = tab.tools.popup
+    qtbot.waitUntil(lambda: bool(popup.code.lines) and popup.pages.currentIndex() == 0)
+    row = next(i for i, line in enumerate(popup.code.lines) if needle in line.text)
+    popup._asked(what, row, popup.code.lines[row].text.index(needle) + 1)
+    qtbot.waitUntil(lambda: answered(tab), timeout=10000)
+
+
+def arrows(popup) -> tuple[bool, bool]:
+    return popup.back_button.isEnabled(), popup.forward_button.isEnabled()
+
+
+def test_back_and_forward_through_the_names(qtbot, window):
+    tab = show(qtbot, window, "hub.cpp")
+    popup = look_up(qtbot, tab, "references", "record")
+    assert arrows(popup) == (False, False)
+    popup.list.setCurrentRow(popup.list.count() - 1)
+    row = popup.list.currentRow()
+    follow(qtbot, tab, "Hub")
+    assert (popup.found.name, popup.mode) == ("Hub", "declaration")
+    assert arrows(popup) == (True, False)
+    qtbot.mouseClick(popup.back_button, LEFT)
+    # the first name comes back as it was left
+    assert (popup.found.name, popup.mode, popup.list.currentRow()) == ("record", "references", row)
+    assert arrows(popup) == (False, True)
+    qtbot.keyClick(popup, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
+    assert popup.found.name == "Hub"
+    qtbot.mouseClick(popup.code.viewport(), Qt.MouseButton.BackButton)
+    assert popup.found.name == "record"
+    popup.close()
+    # a new name from the comparison goes behind the current one
+    popup = look_up(qtbot, tab, "declaration", "total +=")
+    assert [step.found.name for step in popup.steps] == ["record", "total"]
+    assert arrows(popup) == (True, False)
+    # the same name again is not a new step
+    popup.close()
+    popup = look_up(qtbot, tab, "references", "total +=")
+    assert [step.found.name for step in popup.steps] == ["record", "total"]
+    assert popup.mode == "references"
+    popup.close()
+
+
+def test_a_word_without_a_name_keeps_the_way_back(qtbot, window):
+    tab = show(qtbot, window, "hub.cpp")
+    look_up(qtbot, tab, "declaration", "record").close()
+    row, column = spot(tab, "void")
+    tab.tools.look_up("declaration", True, row, column + 1)
+    popup = tab.tools.popup
+    qtbot.waitUntil(lambda: not tab.tools._jobs and not popup._timer.isActive(), timeout=10000)
+    assert popup.found is None
+    assert arrows(popup) == (True, False)
+    popup.back()
+    assert popup.found.name == "record"
+    popup.close()
+
+
+def test_the_window_for_names_is_large_and_shows_more_code_than_list(qtbot, window):
+    tab = show(qtbot, window, "hub.cpp")
+    popup = look_up(qtbot, tab, "references", "record")
+    room = window.frameGeometry().intersected(window.screen().availableGeometry())
+    assert popup.width() > room.width() * 0.8
+    assert popup.height() > room.height() * 0.75
+    assert room.contains(popup.geometry())
+    places, code = popup.body.sizes()
+    assert code > 1.5 * places
+    size = popup.size()
+    popup.show_mode("declaration")
+    assert popup.size() == size
+    popup.close()
+
+
+def drag(qtbot, grip, by):
+    start = QPoint(grip.width() // 2, grip.height() // 2)
+    qtbot.mousePress(grip, LEFT, pos=start)
+    event = QMouseEvent(
+        QEvent.Type.MouseMove,
+        QPointF(start + by),
+        QPointF(grip.mapToGlobal(start) + by),
+        LEFT,
+        LEFT,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    QApplication.sendEvent(grip, event)
+    qtbot.mouseRelease(grip, LEFT, pos=start)
+
+
+def test_the_window_for_names_stays_where_the_user_put_it(qtbot, window):
+    tab = show(qtbot, window, "hub.cpp")
+    popup = look_up(qtbot, tab, "references", "record")
+    before = popup.geometry()
+    head = popup.close_button.parentWidget()
+    drag(qtbot, head, QPoint(-40, 25))
+    assert popup.geometry() == before.translated(-40, 25)
+    grips = {grip.edges: grip for grip in popup.grips}
+    drag(qtbot, grips[Qt.Edge.RightEdge | Qt.Edge.BottomEdge], QPoint(-50, -90))
+    assert popup.geometry() == before.translated(-40, 25).adjusted(0, 0, -50, -90)
+    drag(qtbot, grips[Qt.Edge.LeftEdge], QPoint(-20, 0))
+    # it never gets too small to use
+    drag(qtbot, grips[Qt.Edge.TopEdge], QPoint(0, 5000))
+    assert popup.height() == popup.minimumHeight()
+    drag(qtbot, grips[Qt.Edge.TopEdge], QPoint(0, -200))
+    popup.body.moveSplitter(280, 1)
+    area, places = popup.geometry(), popup.body.sizes()[0]
+    popup.close()
+    assert look_up(qtbot, tab, "declaration", "total +=").geometry() == area
+    tab.tools.popup.close()
+    qtbot.waitUntil(window.idle, timeout=10000)
+    # also after a restart
+    again = MainWindow(Store(window.store.folder), "")
+    qtbot.addWidget(again)
+    assert again.place("names", 5) == (area.x(), area.y(), area.width(), area.height(), places)
+
+
+@pytest.mark.parametrize("saved", [[-9000, -9000, 900, 600, 300], ["a"], None, [1, 2, 3]])
+def test_a_place_outside_every_screen_is_corrected(qtbot, window, saved):
+    window._places["names"] = saved
+    tab = show(qtbot, window, "hub.cpp")
+    popup = look_up(qtbot, tab, "references", "record")
+    screen = popup.screen().availableGeometry()
+    title = QRect(popup.pos(), QSize(popup.width(), 36)).intersected(screen)
+    assert title.width() >= 100
+    assert title.height() >= 20
+    popup.close()
+
+
+def test_a_new_check_forgets_the_earlier_names(qtbot, window, repo):
+    tab = show(qtbot, window, "hub.cpp")
+    look_up(qtbot, tab, "declaration", "record").close()
+    tab.check()
+    wait_idle(qtbot, window)
+    show(qtbot, window, "hub.cpp")
+    popup = look_up(qtbot, tab, "declaration", "total +=")
+    assert [step.found.name for step in popup.steps] == ["total"]
+    popup.close()
+
+
+def test_right_click_menu_in_both_windows(qtbot, window, monkeypatch):
+    shown = []
+
+    class Menu(QMenu):
+        def exec(self, *_):
+            shown.append([action.text().split("\t")[0] for action in self.actions()])
+
+    for module in (codetools, peek):
+        monkeypatch.setattr(module, "QMenu", Menu)
+    tab = show(qtbot, window, "hub.cpp")
+    row, column = spot(tab, "record")
+    tab.tools._menu(True, row, column + 1, QPoint())
+    popup = look_up(qtbot, tab, "declaration", "record")
+    qtbot.waitUntil(lambda: bool(popup.code.lines) and popup.pages.currentIndex() == 0)
+    popup._menu(0, 1, QPoint())
+    assert shown[0][:2] == shown[1][:2] == ["Show declaration", "Find references"]
+    popup.close()
 
 
 def test_enter_jumps_to_the_place_in_the_comparison(qtbot, window):
@@ -200,13 +357,13 @@ def test_shortcuts_reach_the_code(qtbot, window):
     cursor.setPosition(editor.document().findBlockByNumber(row).position() + column + 2)
     editor.setTextCursor(cursor)
     editor.setFocus()
-    tab.tools.ask("usages")
+    tab.tools.ask("references")
     qtbot.waitUntil(lambda: answered(tab), timeout=10000)
     assert tab.tools.popup.found.name == "total"
     tab.tools.popup.close()
     # from another page the first press only brings the code back
     tab.tabs.setCurrentIndex(TAB_NOTES)
-    tab.tools.ask("usages")
+    tab.tools.ask("references")
     assert tab.tabs.currentIndex() == TAB_COMPARE
     assert not tab.tools.popup.isVisible()
 
@@ -220,7 +377,7 @@ def test_files_without_names_say_so(qtbot, window):
 
 def test_applying_closes_the_popup_first(qtbot, window, repo):
     tab = show(qtbot, window, "hub.cpp")
-    popup = look_up(qtbot, tab, "usages", "record")
+    popup = look_up(qtbot, tab, "references", "record")
     tab.ack.setChecked(True)
     tab.apply()
     qtbot.waitUntil(lambda: tab._applied and window.idle(), timeout=10000)
@@ -234,7 +391,7 @@ def test_applying_closes_the_popup_first(qtbot, window, repo):
 def test_closing_the_patch_during_a_search(qtbot, window):
     tab = show(qtbot, window, "hub.cpp")
     row, column = spot(tab, "record")
-    tab.tools.look_up("usages", True, row, column + 1)
+    tab.tools.look_up("references", True, row, column + 1)
     window.close_tab(tab)
     qtbot.waitUntil(lambda: window.tab_count() == 0 and window.idle(), timeout=10000)
     qtbot.wait(50)
@@ -457,7 +614,7 @@ def test_palette_follows_the_state(qtbot, tmp_path, repo, hub):
     window = make_window(qtbot, tmp_path, repo, hub)
     tab = ready(qtbot, window)
     wait_idle(qtbot, window)
-    for button in (tab.declaration_button, tab.usages_button, tab.cleanup_button):
+    for button in (tab.declaration_button, tab.references_button, tab.cleanup_button):
         assert button.isEnabled()
         assert button.toolTip()
         assert not button.icon().isNull()
@@ -466,7 +623,7 @@ def test_palette_follows_the_state(qtbot, tmp_path, repo, hub):
     qtbot.waitUntil(lambda: tab._applied and window.idle(), timeout=10000)
     # an applied patch cannot be changed any more
     assert not tab.cleanup_button.isEnabled()
-    assert tab.usages_button.isEnabled()
+    assert tab.references_button.isEnabled()
     assert tab.agent_button.isEnabled()
     assert KEYS["cleanup"] in tab.cleanup_button.toolTip()
 
