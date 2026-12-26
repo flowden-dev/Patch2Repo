@@ -26,7 +26,7 @@ Issues = "https://github.com/flowden-dev/Patch2Repo/issues"
 Changelog = "https://github.com/flowden-dev/Patch2Repo/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-dev = ["pytest==8.4.2", "pytest-qt==4.5.0", "ruff==0.17.4", "build==1.6.1"]
+dev = ["pytest==8.4.2", "pytest-qt==4.5.0", "ruff==0.17.8", "build==1.6.1"]
 packaging = ["pyinstaller==6.22.3"]
 
 [project.gui-scripts]
