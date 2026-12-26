@@ -81,9 +81,7 @@ def find_git(saved: str = "") -> str:
         path = Path(candidate)
         if path.is_absolute() and path.is_file():
             return str(path.resolve())
-    raise GitError(
-        "Git was not found. Install Git for Windows or choose its executable in Settings."
-    )
+    raise GitError("Git not found. Install Git for Windows or choose its executable in Settings.")
 
 
 class Git:

@@ -21,7 +21,7 @@ KINDS = ("files", "archives", "folders")
 KIND_LABELS = {
     "files": "Patch files (.patch, .diff, .mpatch)",
     "archives": "ZIP archives",
-    "folders": "Folders, and the empty space inside a folder",
+    "folders": "Folders and folder background",
 }
 MENU_TEXT = "Open with Patch2Repo"
 SHORTCUT_FOLDER = "Patch2Repo"

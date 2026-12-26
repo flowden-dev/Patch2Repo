@@ -115,7 +115,7 @@ def test_saved_editor_path_wins_and_missing_editor_names_it(tmp_path, monkeypatc
     assert editor.executable == str(program)
     assert editor.command(tmp_path / "a.cpp", 12) == [str(program), "-n12", str(tmp_path / "a.cpp")]
     assert resolve_editor("notepadpp", paths={"notepadpp": str(tmp_path / "gone.exe")}) is None
-    assert "Notepad++ was not found" in desktop.missing_editor_message("notepadpp")
+    assert "Notepad++ not found" in desktop.missing_editor_message("notepadpp")
     assert resolve_editor("auto", paths={"notepadpp": str(program)}).key == "notepadpp"
 
 

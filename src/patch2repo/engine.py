@@ -244,7 +244,7 @@ def commit_message(text: str) -> str:
     while lines and not lines[-1].strip():
         lines.pop()
     if not lines:
-        raise CommitError("Write a commit message first.")
+        raise CommitError("Commit message missing.")
     return "\n".join(line.rstrip() for line in lines) + "\n"
 
 
@@ -316,7 +316,7 @@ def _wait_for_lock(lock: Path) -> bool:
         cancel.check()
         if time.monotonic() > deadline:
             raise PatchError(
-                "Another program is using this repository (index.lock). "
+                "Repository in use by another program (index.lock). "
                 "Wait until it is done, then click Check."
             )
         time.sleep(0.05)
@@ -1030,10 +1030,10 @@ class Engine:
                 raise CommitError(plan.problem)
             if not plan.same_content(accepted):
                 raise CommitError(
-                    "The files changed while the commit was being prepared. Nothing was committed. Try again."
+                    "Files changed during the commit. Nothing was committed. Try again."
                 )
             if plan.empty:
-                raise CommitError("Nothing to commit. These files already match the last commit.")
+                raise CommitError("Nothing to commit, the files match the last commit.")
             root = plan.root
             added = plan.untracked
             if added:
@@ -1075,9 +1075,7 @@ class Engine:
                         "--pathspec-file-nul",
                         data=_nul_paths(added),
                     )
-                raise CommitError(
-                    "Git did not create the commit. Nothing was committed.\n" + result.detail
-                )
+                raise CommitError("Commit failed. Nothing was committed.\n" + result.detail)
             oid, short, remaining = together(
                 lambda: self.git.run(root, "rev-parse", "HEAD").require(),
                 lambda: self.git.run(root, "rev-parse", "--short", "HEAD").require(),
@@ -1155,15 +1153,15 @@ class Engine:
         )
         branch = repo.branch.decode("utf-8", "replace").strip()
         if not branch:
-            raise CommitError("HEAD is detached, so there is no branch to push.")
+            raise CommitError("No branch to push, HEAD is detached.")
         if expected and branch != expected:
             raise CommitError(
-                f"The repository is on {branch} now, but the commit is on {expected}. "
+                f"Repository is on {branch}, the commit is on {expected}. "
                 f"Switch back to {expected} first."
             )
         if upstream.code:
             raise CommitError(
-                f"{branch} has no upstream branch yet. Publish it once from your Git client, "
+                f"No upstream branch for {branch}. Publish it once from your Git client, "
                 f"or run git push -u origin {branch}."
             )
         result = self.git.run(repo.root, "push", "--porcelain", timeout=180, prompts=True)
@@ -1171,10 +1169,10 @@ class Engine:
             detail = result.detail
             if "[rejected]" in detail or "non-fast-forward" in detail or "fetch first" in detail:
                 raise CommitError(
-                    "The push was refused, because the server has commits you do not have yet. "
+                    "Push refused, the server has newer commits. "
                     "Your commit is safe locally. Pull in your Git program first.\n" + detail
                 )
-            raise CommitError("The push failed. Your commit is safe locally.\n" + detail)
+            raise CommitError("Push failed. Your commit is safe locally.\n" + detail)
         return Pushed(branch, upstream.stdout.decode("utf-8", "replace").strip(), result.detail)
 
     def _backup(self, review: Review) -> Path:
@@ -1227,9 +1225,7 @@ class Engine:
             try:
                 backup = self._backup(review)
             except OSError as exc:
-                raise ApplyError(
-                    f"Could not save recovery files. Nothing was applied: {exc}"
-                ) from exc
+                raise ApplyError(f"Recovery files not saved, nothing applied: {exc}") from exc
             # backup compression takes time; check again immediately before writing
             try:
                 state, rules = together(
@@ -1245,12 +1241,10 @@ class Engine:
                     or snapshot(review.repo.root, review.patch.paths) != review.before
                 )
             except (OSError, PatchError) as exc:
-                raise ApplyError(
-                    f"Pre-apply validation failed. Nothing was applied: {exc}", backup
-                ) from exc
+                raise ApplyError(f"Final check failed, nothing applied: {exc}", backup) from exc
             if changed:
                 raise Outdated(
-                    "Repository changed while preparing recovery data. Nothing was applied; run Check again.",
+                    "Repository changed, nothing applied. Run Check again.",
                     backup,
                 )
             try:
@@ -1262,7 +1256,7 @@ class Engine:
                 )
                 if result.code:
                     raise ApplyError(
-                        "Git could not finish applying. Inspect working files and the recovery bundle before retrying.\n"
+                        "Apply incomplete. Inspect working files and the recovery bundle before retrying.\n"
                         + result.detail,
                         backup,
                     )
@@ -1360,9 +1354,7 @@ class Engine:
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_bytes(kept)
                         target.chmod(mode)
-                raise UndoError(
-                    f"The files could not be put back, so nothing was undone: {exc}"
-                ) from exc
+                raise UndoError(f"Undo failed, nothing changed: {exc}") from exc
             finally:
                 for _, temporary in staged:
                     if temporary is not None:
@@ -1371,9 +1363,7 @@ class Engine:
                 _remove_empty_folders(target.parent, saved.root)
             left = {state.path: state.digest for state in snapshot(saved.root, saved.paths)}
             if any(left[p] != saved.before[p][0] for p in saved.paths):
-                raise UndoError(
-                    "The files differ from the recovery copy after undoing. Check them."
-                )
+                raise UndoError("Undo result differs from the recovery copy. Check the files.")
         return saved
 
 

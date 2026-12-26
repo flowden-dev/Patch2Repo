@@ -364,8 +364,8 @@ def resolve_editor(preset: str, custom: str = "", paths: dict | None = None) -> 
 
 def missing_editor_message(preset: str) -> str:
     if preset in ARGUMENTS:
-        return f"{LABELS[preset]} was not found. Choose its program file in Settings."
-    return "No editor was found. Choose one in Settings."
+        return f"{LABELS[preset]} not found"
+    return "No editor found"
 
 
 def open_in_editor(editor: Editor, file: Path, line: int = 1, root: Path | None = None) -> bool:

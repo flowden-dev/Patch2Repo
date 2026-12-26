@@ -111,7 +111,7 @@ def test_zip_bundle_opens_one_tab_per_patch_in_report_order(qtbot, two):
     assert [t.title() for t in tabs] == ["02-beta.patch", "01-alpha.patch"]
     assert [t.review.repo.root for t in tabs] == [two.beta, two.alpha]
     assert tabs[0].commit_panel.message() == "Return two in beta"
-    assert tabs[0].origin.text() == "from bundle.zip"
+    assert tabs[0].origin.text() == "bundle.zip"
     assert window.apply_all_button.isVisible() and not window.apply_all_button.isEnabled()
 
 
@@ -143,7 +143,7 @@ def test_commit_without_message_asks_for_one(qtbot, tmp_path, repo, patch):
     qtbot.waitUntil(lambda: tab._applied and tab.idle(), timeout=10000)
     assert tab.stage == "applied"
     assert tab.tabs.currentIndex() == TAB_COMMIT
-    assert "commit message" in tab.status_label.text()
+    assert "Commit message missing" in tab.status_label.text()
     assert head_message(repo) == "base"
 
 
@@ -181,7 +181,7 @@ def test_apply_all_then_commit_all_across_repositories(qtbot, two):
     window.next_batch_step()
     qtbot.waitUntil(lambda: all(t._applied for t in tabs) and window.idle(), timeout=15000)
     assert window._batch is None
-    assert "Not committed yet" in window.current_tab().status_label.text()
+    assert "not committed" in window.current_tab().status_label.text()
     assert window.commit_all_button.isEnabled()
     window.next_batch_step()
     qtbot.waitUntil(
@@ -289,7 +289,7 @@ def test_patches_for_the_same_line_say_why_they_stop(qtbot, tmp_path):
     window.select_tab(first)
     window.primary()
     qtbot.waitUntil(lambda: first not in window.tabs() and window.idle(), timeout=15000)
-    assert "the lines it changes in main.cpp are different now" in second.status_label.text()
+    assert "No longer matches: main.cpp was changed" in second.status_label.text()
     assert not second.apply_button.isEnabled()
 
 
@@ -301,7 +301,7 @@ def test_edit_from_outside_needs_a_new_review(qtbot, tmp_path, repo, patch):
         stream.write(b"// edited elsewhere\n")
     window.primary()
     qtbot.waitUntil(
-        lambda: window.idle() and "review it again" in tab.status_label.text(), timeout=15000
+        lambda: window.idle() and "review reset" in tab.status_label.text(), timeout=15000
     )
     assert b"return 1" in (repo / "hello.cpp").read_bytes()
     assert not tab.ack.isChecked()
@@ -368,7 +368,7 @@ def test_queued_apply_keeps_the_window_open(qtbot, two, monkeypatch):
     first.apply()
     assert first.queued_write()
     assert not window.close()
-    assert "Still writing" in first.status_label.text()
+    assert "Writing in progress" in first.status_label.text()
     assert window.close_tab(first)
     assert window.close()
 
@@ -389,7 +389,7 @@ def test_applied_bundle_can_be_reopened_and_committed(qtbot, tmp_path, two):
     qtbot.waitUntil(
         lambda: again.tab_count() == 2 and all(t.can_commit() for t in again.tabs()), timeout=15000
     )
-    assert "not committed yet" in again.current_tab().status_label.text()
+    assert "not committed" in again.current_tab().status_label.text()
     again.set_option("push_after_commit", True)
     assert again.current_tab().apply_button.text().strip() == "Commit and push"
     assert "2" in again.commit_all_button.text()
@@ -423,7 +423,7 @@ def test_commits_from_another_program_can_be_pushed(qtbot, tmp_path, two):
     assert window.tabs() == [beta, alpha]
     window.select_tab(beta)
     assert beta.apply_button.text().strip() == "Push"
-    assert "In another program" in beta.status_label.text()
+    assert "not pushed" in beta.status_label.text()
     window.primary()
     qtbot.waitUntil(lambda: window.tabs() == [alpha] and window.idle(), timeout=15000)
     assert is_pushed(two.beta)
@@ -456,13 +456,13 @@ def test_push_all_continues_after_a_failed_push(qtbot, tmp_path, two):
         lambda: window._batch is None and window.idle() and beta.can_push() and alpha.can_push(),
         timeout=15000,
     )
-    assert "Click Push all" in window.current_tab().status_label.text()
+    assert "not pushed" in window.current_tab().status_label.text()
     run(two.beta, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
     window.push_all()
     qtbot.waitUntil(lambda: window._batch is None and window.idle(), timeout=15000)
     assert window.tabs() == [beta]
     assert is_pushed(two.alpha)
-    assert "push failed" in beta.status_label.text()
+    assert "Push failed" in beta.status_label.text()
     assert beta.can_push()
 
 
@@ -501,7 +501,7 @@ def test_push_refuses_another_branch(qtbot, tmp_path, two):
     run(two.beta, "checkout", "-qb", "other")
     window.select_tab(beta)
     window.primary()
-    qtbot.waitUntil(lambda: window.idle() and "is on other now" in beta.status_label.text())
+    qtbot.waitUntil(lambda: window.idle() and "Repository is on other" in beta.status_label.text())
     run(two.beta, "checkout", "-q", "-")
     window.primary()
     qtbot.waitUntil(lambda: beta not in window.tabs(), timeout=15000)
@@ -520,8 +520,8 @@ def test_reopened_bundle_offers_the_missing_push(qtbot, tmp_path, two):
         timeout=15000,
     )
     beta, alpha = again.tabs()
-    assert "committed and pushed" in beta.status_label.text()
-    assert "not pushed yet" in alpha.status_label.text()
+    assert "applied and pushed" in beta.status_label.text()
+    assert "not pushed" in alpha.status_label.text()
     again.select_tab(alpha)
     again.primary()
     qtbot.waitUntil(lambda: alpha not in again.tabs(), timeout=15000)
@@ -621,7 +621,7 @@ def test_other_tab_on_same_repository_keeps_its_review(qtbot, tmp_path, repo):
     assert two_tab.review is not None
     assert two_tab.ack.isChecked()
     assert two_tab._reviewed == reviewed
-    assert "review marks are kept" in two_tab.status_label.text()
+    assert "review kept" in two_tab.status_label.text()
     two_tab.apply()
     qtbot.waitUntil(lambda: two_tab._applied and window.idle(), timeout=10000)
     assert b"return 5" in (repo / "util.cpp").read_bytes()
@@ -646,7 +646,7 @@ def test_dependent_patch_becomes_reviewable_after_the_first(qtbot, tmp_path, rep
     one, two_tab = window.tabs()
     assert one.review is not None
     assert two_tab.review is None
-    assert "01-first.patch first" in two_tab.status_label.text()
+    assert "waiting for 01-first.patch" in two_tab.status_label.text()
     one.ack.setChecked(True)
     one.apply()
     qtbot.waitUntil(
@@ -663,7 +663,7 @@ def test_f8_continues_into_the_next_patch(qtbot, two):
     assert first.all_reviewed()
     first._step_change(1)
     assert window.current_tab() is second
-    assert "02-beta.patch is reviewed" in second.status_label.text()
+    assert "02-beta.patch reviewed" in second.status_label.text()
 
 
 def test_close_tab_and_drafts_ask_first(qtbot, two, monkeypatch):
@@ -824,4 +824,4 @@ def test_cancel_and_close_ask_before_dropping_an_edit(qtbot, tmp_path, repo, pat
     tab.edit_result()
     tab.save_edit()
     assert tab._editing is None
-    assert "Nothing changed" in tab.status_label.text()
+    assert "No changes to save" in tab.status_label.text()

@@ -107,7 +107,7 @@ def test_the_menu_switches_say_when_they_work(qtbot, window, monkeypatch, state,
         box.setEnabled(True)
         box.click()
     assert len(shown) == messages
-    assert all("Save" in text for text in shown)
+    assert all("saving" in text for text in shown)
     texts = [label.text() for label in dialog.findChildren(QLabel)]
     assert ("The program is missing." in texts) is (state == "broken")
     assert dialog.install.text().strip() == ("Install" if state == "absent" else "Repair")

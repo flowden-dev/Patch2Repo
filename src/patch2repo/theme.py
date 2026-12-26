@@ -102,6 +102,7 @@ QLabel {{ background: transparent; }}
 
 QWidget#header {{ background: {C.PANEL}; border-bottom: 1px solid {C.LINE}; }}
 QWidget#strip, QWidget#compareBar {{ background: {C.VOID}; }}
+QWidget#strip {{ border-bottom: 1px solid {C.LINE}; }}
 QWidget#compareBar QLabel {{ background: transparent; }}
 QWidget#sidebar {{ background: {C.PANEL}; }}
 QWidget#placeholder {{ background: {C.CODE}; }}
@@ -142,12 +143,8 @@ QFrame#status[tone="ok"] {{ border-color: #1d5a40; background: #0a1a14; }}
 QFrame#status[tone="warn"] {{ border-color: #6a4c18; background: #1a140a; }}
 QFrame#status[tone="error"] {{ border-color: #6b2033; background: #1c0b11; }}
 QFrame#status QLabel {{ background: transparent; }}
-QLabel#statusTag {{ font-family: {m}; font-size: 8.5pt; font-weight: 700; padding: 0 2px; }}
-QFrame#status[tone="info"] QLabel#statusTag, QFrame#status[tone="busy"] QLabel#statusTag {{ color: {C.SIGNAL}; }}
 QLabel#statusTime {{ font-family: {m}; font-size: 9pt; color: {C.SIGNAL}; }}
-QFrame#status[tone="ok"] QLabel#statusTag {{ color: {C.ADDED}; }}
-QFrame#status[tone="warn"] QLabel#statusTag {{ color: {C.AMBER}; }}
-QFrame#status[tone="error"] QLabel#statusTag {{ color: {C.REMOVED}; }}
+QLabel#statusActivity {{ color: {C.DIM}; }}
 
 QPushButton, QToolButton {{ background: {C.RAISED}; color: {C.TEXT}; border: 1px solid {C.LINE}; border-radius: 4px; padding: 5px 11px; min-height: 18px; }}
 QToolButton {{ padding: 5px 7px; }}
@@ -170,7 +167,7 @@ QPushButton#updates {{ color: {C.DIM}; background: transparent; border-color: tr
 QPushButton#updates:hover {{ background: {C.RAISED}; border-color: {C.LINE}; }}
 QPushButton#updates[state="behind"], QPushButton#updates[state="diverged"] {{ color: {C.AMBER}; border-color: #6a4c18; background: {C.AMBER_SOFT}; font-weight: 600; }}
 QPushButton#updates[state="behind"]:hover, QPushButton#updates[state="diverged"]:hover {{ background: #3a2c14; }}
-QPushButton#primary {{ background: {C.SIGNAL}; color: {C.VOID}; border: 1px solid #8cefff; font-family: {m}; font-size: 10pt; font-weight: 700; padding: 8px 22px; }}
+QPushButton#primary {{ background: {C.SIGNAL}; color: {C.VOID}; border: 1px solid #8cefff; font-size: 10pt; font-weight: 600; padding: 8px 22px; }}
 QPushButton#primary:hover {{ background: #7debff; }}
 QPushButton#primary:pressed {{ background: #2bc4e2; }}
 QPushButton#primary:focus {{ border: 1px solid #ffffff; }}
@@ -178,8 +175,9 @@ QPushButton#primary:disabled {{ background: #0d2029; color: #3d6676; border-colo
 QPushButton#primary[state="working"]:disabled {{ background: {C.SIGNAL_SOFT}; color: {C.SIGNAL}; border-color: {C.SIGNAL_LINE}; }}
 QPushButton#primary[state="applied"]:disabled, QPushButton#primary[state="done"]:disabled {{ background: {C.ADDED_SOFT}; color: {C.ADDED}; border-color: #1d5a40; }}
 QToolButton#options {{ background: {C.RAISED}; border: 1px solid {C.LINE_STRONG}; padding: 8px 6px; }}
+QWidget#dock QPushButton {{ padding-top: 8px; padding-bottom: 8px; }}
 QToolButton#options:hover {{ border-color: {C.SIGNAL_LINE}; }}
-QPushButton#batch {{ color: {C.SIGNAL}; border-color: {C.SIGNAL_LINE}; background: {C.SIGNAL_SOFT}; font-family: {m}; font-weight: 700; padding: 4px 10px; }}
+QPushButton#batch {{ color: {C.SIGNAL}; border-color: {C.SIGNAL_LINE}; background: {C.SIGNAL_SOFT}; font-weight: 600; }}
 QPushButton#batch:hover {{ background: #133746; }}
 QPushButton#batch:disabled {{ color: {C.FAINT}; background: {C.PANEL}; border-color: {C.LINE}; }}
 
@@ -196,7 +194,10 @@ QComboBox::down-arrow {{ image: url("{_asset("chevron.svg")}"); width: 12px; hei
 QComboBox QAbstractItemView {{ background: {C.PANEL}; border: 1px solid {C.LINE_STRONG}; selection-background-color: {C.HOVER}; outline: 0; padding: 4px; }}
 QComboBox#repos {{ padding: 4px 8px; min-height: 26px; }}
 QComboBox#repos[attention="true"] {{ border-color: {C.AMBER}; }}
-QSpinBox::up-button, QSpinBox::down-button {{ width: 16px; border: 0; background: transparent; }}
+QSpinBox#stepperBox {{ border-radius: 0; border-left: 0; border-right: 0; padding: 5px 2px; }}
+QToolButton#stepLess, QToolButton#stepMore {{ padding: 5px 7px; }}
+QToolButton#stepLess {{ border-top-right-radius: 0; border-bottom-right-radius: 0; }}
+QToolButton#stepMore {{ border-top-left-radius: 0; border-bottom-left-radius: 0; }}
 
 QTreeWidget, QListWidget {{ background: {C.PANEL}; border: 1px solid {C.LINE}; border-radius: 4px; outline: 0; }}
 QTreeWidget#files {{ border: 0; border-radius: 0; }}
@@ -208,6 +209,7 @@ QHeaderView::section {{ background: {C.PANEL}; color: {C.DIM}; border: 0; paddin
 QPlainTextEdit, QTextEdit {{ background: {C.CODE}; color: {C.TEXT}; border: 0; selection-background-color: #1d4b5c; }}
 QTextBrowser#formatted {{ font-family: "{UI_FAMILY}"; }}
 QPlainTextEdit#source, QPlainTextEdit#log {{ font-family: {m}; }}
+QPlainTextEdit#log {{ padding: 8px 10px; }}
 QLabel#commitText {{ font-family: {m}; background: {C.RAISED}; border: 1px solid {C.LINE}; border-radius: 4px; padding: 10px 12px; }}
 QPlainTextEdit#commitEditor {{ font-family: {m}; background: {C.RAISED}; border: 1px solid {C.LINE}; border-radius: 4px; padding: 6px 8px; }}
 QPlainTextEdit#commitEditor:focus {{ border-color: {C.SIGNAL_LINE}; }}
@@ -219,6 +221,7 @@ QLabel#commitProblem {{ border-radius: 4px; padding: 8px 10px; color: {C.AMBER};
 QLabel#commitProblem[tone="error"] {{ color: {C.REMOVED}; background: #1c0b11; border-color: #6b2033; }}
 
 QTabWidget::pane {{ border: 0; border-top: 1px solid {C.LINE}; background: {C.CODE}; top: -1px; }}
+QTabWidget::tab-bar {{ left: 4px; }}
 QTabBar {{ qproperty-drawBase: 0; }}
 QTabBar::tab {{ background: transparent; color: {C.DIM}; padding: 7px 14px 8px 10px; border: 0; border-bottom: 2px solid transparent; margin-right: 2px; }}
 QTabBar::tab:selected {{ color: {C.TEXT}; border-bottom-color: {C.SIGNAL}; }}
@@ -291,7 +294,7 @@ QToolButton#tool {{ background: transparent; border: 1px solid transparent; bord
 QToolButton#tool:hover {{ background: {C.HOVER}; border-color: {C.LINE_STRONG}; }}
 QToolButton#tool:pressed {{ background: {C.SIGNAL_SOFT}; }}
 QToolButton#tool:disabled {{ background: transparent; border-color: transparent; }}
-QPushButton#once {{ color: {C.SIGNAL}; border-color: {C.SIGNAL_LINE}; background: {C.SIGNAL_SOFT}; font-family: {m}; font-weight: 700; padding: 8px 14px; }}
+QPushButton#once {{ color: {C.SIGNAL}; border-color: {C.SIGNAL_LINE}; background: {C.SIGNAL_SOFT}; font-weight: 600; padding: 8px 14px; }}
 QPushButton#once:hover {{ background: #133746; }}
 QPushButton#once:disabled {{ color: {C.FAINT}; background: {C.PANEL}; border-color: {C.LINE}; }}
 QPushButton#finish {{ padding: 8px 14px; }}

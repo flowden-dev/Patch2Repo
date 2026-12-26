@@ -208,7 +208,7 @@ def test_attributes_changed_during_backup_block_write(engine, repo, monkeypatch)
         return path
 
     monkeypatch.setattr(engine, "_backup", race)
-    with pytest.raises(ApplyError, match="changed while preparing") as caught:
+    with pytest.raises(ApplyError, match="Repository changed, nothing applied") as caught:
         engine.apply(review)
     assert caught.value.backup.is_file()
     assert not (repo / "new.txt").exists()

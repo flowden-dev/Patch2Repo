@@ -198,15 +198,15 @@ class CodeTools(QObject):
     def ask(self, what: str):
         """A shortcut or the palette: use the name under the mouse or at the cursor."""
         if not self.tab.review:
-            self.tab._status("Check a repository first, then names can be looked up.", "warn")
+            self.tab._status("Check required", "warn")
             return
         if not self.on_code():
             return
         if self.view.shows_formatted:
-            self.tab._status("Switch to Raw text to look up names.", "info")
+            self.tab._status("Name lookup needs the raw text view", "info")
             return
         if not self.reads_code():
-            self.tab._status("Names can only be looked up in code files.", "info")
+            self.tab._status("Name lookup works in code files only", "info")
             return
         editor = self.view.focused_editor()
         other = self.view.left if editor is self.view.right else self.view.right
@@ -214,7 +214,7 @@ class CodeTools(QObject):
             editor = other
         row, column = editor.current_place()
         if not editor.word(row, column):
-            self.tab._status("Click a name in the code first, or point at it.", "info")
+            self.tab._status("No name selected", "info")
             return
         self.look_up(what, editor is self.view.right, row, column)
 
@@ -224,7 +224,7 @@ class CodeTools(QObject):
         if place is None or self.workspace() is None:
             return
         if self.writing():
-            self.tab._status("Wait until the running work is done.", "warn")
+            self.tab._status("Not available while files are written", "warn")
             return
         if self.popup is None:
             self.popup = PeekPopup(self.tab, self)
@@ -362,7 +362,7 @@ class CodeTools(QObject):
         if not self.tab.review or not self.on_code():
             return
         if self.view.shows_formatted:
-            self.tab._status("Switch to Raw text to comment on a line.", "info")
+            self.tab._status("Comments need the raw text view", "info")
             return
         editor = self.view.focused_editor()
         after = editor is self.view.right
@@ -515,8 +515,8 @@ class CodeTools(QObject):
 
     def copy_remarks(self):
         if not self.remarks:
-            self.tab._status("There are no comments yet. Click beside a line number.", "info")
+            self.tab._status("No comments", "info")
             return
         QApplication.clipboard().setText(remarks_message(self.remarks, self.tab.subject()))
         count = "1 comment" if len(self.remarks) == 1 else f"{len(self.remarks)} comments"
-        self.tab._status(f"Copied {count} as one message. Paste it into your chat.", "ok")
+        self.tab._status(f"Message copied, {count}", "ok")

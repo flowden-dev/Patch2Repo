@@ -98,7 +98,7 @@ def test_short_index_lock_is_waited_for(engine, repo, patch, monkeypatch):
     assert run(repo, "log", "-1", "--format=%s").strip() == b"Return two"
     monkeypatch.setattr("patch2repo.engine.LOCK_WAIT", 0.1)
     lock.touch()
-    with pytest.raises(PatchError, match="Another program is using"):
+    with pytest.raises(PatchError, match="in use by another program"):
         engine.repo_state(repo)
 
 
@@ -236,7 +236,7 @@ def test_backup_failure_prevents_write(engine, repo, patch, monkeypatch):
         raise OSError("full disk")
 
     monkeypatch.setattr(engine, "_backup", fail)
-    with pytest.raises(ApplyError, match="Nothing was applied"):
+    with pytest.raises(ApplyError, match="nothing applied"):
         engine.apply(review)
     assert (repo / "hello.cpp").read_bytes() == review.before[0].content
 

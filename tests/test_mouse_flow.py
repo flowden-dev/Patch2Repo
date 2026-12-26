@@ -107,7 +107,7 @@ def test_one_click_applies_commits_pushes_and_closes(qtbot, tmp_path, repo):
     assert tab.apply_button.isEnabled()
     assert run(repo, "rev-parse", "HEAD") == before
     assert run(repo, "status", "--porcelain") == b""
-    assert "Click Apply, commit and push." in tab.status_label.text()
+    assert "All 2 files reviewed" in tab.status_label.text()
     qtbot.mouseClick(tab.apply_button, LEFT)
     qtbot.waitUntil(lambda: window.tab_count() == 0, timeout=15000)
     assert run(repo, "log", "-1", "--format=%s").strip() == b"Change both files"
@@ -124,7 +124,7 @@ def test_required_todo_stays_visible_after_the_last_step(qtbot, tmp_path, repo, 
     qtbot.mouseClick(first.apply_button, LEFT)
     qtbot.waitUntil(lambda: first._applied and window.idle(), timeout=10000)
     assert window.tabs() == [first]
-    assert "To do: Run the database script." in first.status_label.text()
+    assert "open task in Notes" in first.status_label.text()
 
 
 def test_automatic_confirmation_is_opt_in_and_follows_the_marks(qtbot, tmp_path, repo):
@@ -133,7 +133,7 @@ def test_automatic_confirmation_is_opt_in_and_follows_the_marks(qtbot, tmp_path,
     wait_idle(qtbot, window)
     tab._set_reviewed(1, True)
     assert tab.all_reviewed() and not tab.ack.isChecked()
-    assert "Tick the box" in tab.status_label.text()
+    assert "All 2 files reviewed" in tab.status_label.text()
     window.set_option("confirm_when_reviewed", True)
     assert tab.ack.isChecked()
     tab._set_reviewed(1, False)

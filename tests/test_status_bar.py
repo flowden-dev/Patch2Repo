@@ -98,7 +98,6 @@ def test_a_running_push_never_looks_finished(qtbot, tmp_path, repo, patch, slow_
     assert tab.apply_button.property("state") == "done"
     assert not tab.status.working
     assert not tab.status._timer.isActive()
-    assert "you can close the window" in tab.status_label.text()
     assert {state for _, state in tab.steps()} == {"done"}
 
 
@@ -114,7 +113,7 @@ def test_closing_during_a_push_waits_and_keeps_the_animation(
     event = QCloseEvent()
     window.closeEvent(event)
     assert not event.isAccepted()
-    assert "Still writing" in tab.status_label.text()
+    assert "Writing in progress" in tab.status_label.text()
     assert tab.status.working
     assert not window.close_tab(tab)
     qtbot.waitUntil(lambda: tab.status_label.text() == running, timeout=3000)
@@ -136,7 +135,7 @@ def test_separate_clicks_name_the_next_step(qtbot, tmp_path, repo, patch):
     qtbot.mouseClick(tab.apply_button, LEFT)
     qtbot.waitUntil(lambda: tab.stage == "committed" and window.idle(), timeout=15000)
     assert button(tab) == "Push"
-    assert "Click Push" in tab.status_label.text()
+    assert "not pushed" in tab.status_label.text()
     assert tab.steps()[2] == ("Push", "open")
     qtbot.mouseClick(tab.apply_button, LEFT)
     qtbot.waitUntil(lambda: tab.stage == "pushed" and window.idle(), timeout=15000)
@@ -178,8 +177,7 @@ def test_the_finish_message_respects_open_work(qtbot, tmp_path, repo, patch):
     )
     qtbot.mouseClick(tab.apply_button, LEFT)
     qtbot.waitUntil(lambda: tab.stage == "pushed" and window.idle(), timeout=15000)
-    assert "To do: Run the database script." in tab.status_label.text()
-    assert "you can close the window" not in tab.status_label.text()
+    assert "1 open task in Notes" in tab.status_label.text()
 
 
 def test_push_is_not_listed_without_an_upstream(qtbot, tmp_path, repo, patch):
@@ -213,11 +211,11 @@ def test_opening_from_the_start_page_is_animated(qtbot, tmp_path, repo, monkeypa
     qtbot.waitUntil(window.idle, timeout=10000)
     window.open_path(str(tmp_path / "missing.patch"))
     status = window.empty.status
-    assert status.isVisible() and status.working and status.loading
+    assert status.isVisible() and status.working and status.active
     assert "missing.patch" in status.label.text()
     gate.set()
     qtbot.waitUntil(window.idle, timeout=10000)
-    assert not status.working and not status.loading
+    assert not status.working and not status.background
     assert status.tone == "error"
 
 

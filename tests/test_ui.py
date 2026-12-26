@@ -48,7 +48,7 @@ def test_full_review_and_apply_flow(qtbot, tmp_path, repo, patch):
     assert tab.apply_button.isEnabled()
     qtbot.mouseClick(tab.apply_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: tab._job is None and tab._applied, timeout=10000)
-    assert "applied and verified" in tab.status_label.text().lower()
+    assert "applied 1 file" in tab.status_label.text().lower()
     assert b"return 2" in (repo / "hello.cpp").read_bytes()
     assert tab.apply_button.text().strip() == "Commit"
     assert not run(repo, "diff", "--cached", "--name-only")
@@ -151,6 +151,6 @@ def test_patch_still_opens_when_git_is_missing(qtbot, tmp_path, patch, monkeypat
     widget.show()
     qtbot.waitUntil(lambda: widget.idle() and widget.tab_count() == 1, timeout=10000)
     tab = widget.current_tab()
-    qtbot.waitUntil(lambda: "Git was not found" in tab.status_label.text(), timeout=10000)
+    qtbot.waitUntil(lambda: "Git not found" in tab.status_label.text(), timeout=10000)
     assert tab.patch.data == patch.data
     assert not tab.apply_button.isEnabled()

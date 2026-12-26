@@ -38,7 +38,7 @@ If you would rather check the commit before it leaves your computer, leave **Pus
 
 If you commit and push some repositories in Visual Studio or another Git program, tell Patch2Repo once. Tick them in **Settings → Repositories**, or open the menu next to the main button and choose **Only apply in …** while a patch for that repository is open.
 
-- In these repositories the main button reads **Apply patch** and only changes the files. The commit message is copied, and **Copy commit message** copies it again.
+- In these repositories the main button reads **Apply patch** and only changes the files. The commit message is copied, and **Copy** in the **Commit** tab copies it again.
 - For a small change you don't want to open Visual Studio for, click **Apply, commit, push** beside it or press <kbd>Alt</kbd>+<kbd>Enter</kbd>. This patch then goes all the way with its commit message. The setting does not change.
 - All other repositories follow the switches above. One ZIP can contain both kinds, and **Apply all** treats each one correctly.
 - Leave the window open while you commit. Patch2Repo notices your commit and push, and with **Close the tab when the patch is committed and pushed** on, the tab closes by itself.
@@ -57,7 +57,7 @@ Before it applies a patch, Patch2Repo asks the server whether your branch is mis
 - **Apply only** changes your files and nothing else. Commit and push wait, because the server would refuse the push.
 - **Cancel** changes nothing.
 
-You can also update earlier with the **Update** button next to the repository. This helps when a patch does not fit because it was made for a newer version.
+You can also update earlier with the **Update** button next to the repository. This helps when a patch does not fit because it was made for a newer version. While the server is being asked, a circle turns at the bottom right.
 
 Is a repository only yours, or do you not want the question there? Switch it off in **Settings → Repositories**, in the menu next to the main button, or with the box in the question.
 
@@ -81,7 +81,7 @@ Right-click the patch, ZIP or folder in Explorer and choose **Open with Patch2Re
 2. The review box ticks itself. If you left that switch off, tick it yourself.
 3. Click **Apply, commit and push**.
 
-The bar at the bottom of the window shows what is running and which step comes next. While it moves, wait: a push can take a few seconds. It turns green when everything is done and red when something went wrong.
+The bar at the bottom of the window shows what is running. While the circle at the right end turns, wait: a push can take a few seconds. It turns green when everything is done and red when something went wrong.
 
 ![A push is running: the main button and the bar at the bottom show it](images/push.png)
 
@@ -136,7 +136,7 @@ Click **Edit** above the file, correct the result on screen and click **Save to 
 | The commit stops for a message | The patch came without one. Type it in the **Commit** tab |
 | The push fails | Your commit is safe on your computer. Publish the branch or pull first, then click **Push** |
 
-**Recovery** at the bottom left opens the folder with the original files from before each apply.
+**Recovery folder** in **History** opens the folder with the original files from before each apply.
 
 ## Shortcuts worth learning
 

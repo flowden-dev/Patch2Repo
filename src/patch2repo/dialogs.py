@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QSpinBox,
     QTabWidget,
     QToolButton,
     QTreeWidget,
@@ -35,7 +34,16 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__, icons
-from .components import app_pixmap, file_tag, fit_chip, icon_label, linked_options, mono, rule
+from .components import (
+    Stepper,
+    app_pixmap,
+    file_tag,
+    fit_chip,
+    icon_label,
+    linked_options,
+    mono,
+    rule,
+)
 from .desktop import DETECTED, LABELS, PRESETS, resolve_editor
 from .integration import KIND_LABELS, KINDS
 from .storage import path_key
@@ -141,10 +149,7 @@ class SettingsDialog(QDialog):
         self.code_font = QFontComboBox()
         self.code_font.setFontFilters(QFontComboBox.FontFilter.MonospacedFonts)
         self.code_font.setCurrentFont(QFont(store.get("code_font", MONO_FAMILY) or MONO_FAMILY))
-        self.font_size = QSpinBox()
-        self.font_size.setRange(8, 22)
-        self.font_size.setValue(store.get("font_size", 11))
-        self.font_size.setSuffix(" pt")
+        self.font_size = Stepper(8, 22, store.get("font_size", 11), "pt", "Code font size")
         grid.addWidget(QLabel("Code font"), 0, 0)
         grid.addWidget(self.code_font, 0, 1)
         grid.addWidget(self.font_size, 0, 2)
@@ -245,7 +250,7 @@ class SettingsDialog(QDialog):
         self.pages.addTab(repositories, icons.icon("repo"), "Repositories")
 
         system, layout = _page()
-        layout.addWidget(_heading('Show "Open with Patch2Repo" when you right-click', "plug"))
+        layout.addWidget(_heading("Windows context menu", "plug"))
         state, detail = window.integration_state()
         self._menu_installed = state in ("installed", "broken")
         self._told = False
@@ -273,7 +278,7 @@ class SettingsDialog(QDialog):
             integration.addWidget(button)
         integration.addStretch()
         layout.addLayout(integration)
-        layout.addWidget(_heading("Where Patch2Repo keeps its files", "folder"))
+        layout.addWidget(_heading("Storage folder", "folder"))
         data_row = QHBoxLayout()
         path = QLineEdit(str(window.store.folder))
         path.setReadOnly(True)
@@ -292,7 +297,7 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         bottom = QHBoxLayout()
-        bottom.setContentsMargins(10, 0, 10, 0)
+        bottom.setContentsMargins(18, 0, 18, 0)
         bottom.addWidget(buttons)
         outer.addLayout(bottom)
         if page in PAGES:
@@ -380,7 +385,7 @@ class SettingsDialog(QDialog):
         if self._menu_installed and not self._told:
             self._told = True
             QMessageBox.information(
-                self, "Right-click menu", "The right-click menu changes after you click Save."
+                self, "Windows context menu", "The change takes effect after saving."
             )
 
     def _repo_ticked(self, item, column):
@@ -671,7 +676,7 @@ class CleanupDialog(QDialog):
         self.tree.setTextElideMode(Qt.TextElideMode.ElideRight)
         for item in found:
             folder, _, name = item.path.rpartition("/")
-            row = QTreeWidgetItem([f"{name}  ·  {folder}" if folder else name])
+            row = QTreeWidgetItem([f"{name}  ({folder})" if folder else name])
             row.setData(0, Qt.ItemDataRole.UserRole, item.index)
             row.setFont(0, mono(9, True))
             row.setToolTip(0, item.path)
@@ -786,7 +791,7 @@ class ProblemDialog(QDialog):
         bottom.addStretch()
         self.copy = QPushButton(icons.icon("copy", "signal"), " Copy message")
         self.copy.setObjectName("batch")
-        self.copy.setToolTip("Copy the message with the code · Ctrl+Enter")
+        self.copy.setToolTip("Copy the message with the code (Ctrl+Enter)")
         self.copy.clicked.connect(self.accept)
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)

@@ -473,8 +473,8 @@ def update(engine: Engine, state: UpdateState) -> Updated:
         blocked = _in_the_way(engine, root, changes)
         if blocked:
             raise UpdateError(
-                f"Not updated, because the update would replace files you have changed here: "
-                f"{_names(blocked)}. Commit or move them first. Nothing was changed."
+                f"Update blocked by local changes: {_names(blocked)}. "
+                "Commit or move them first. Nothing was changed."
             )
         try:
             result = engine._run_unlocked(
@@ -503,7 +503,7 @@ def update(engine: Engine, state: UpdateState) -> Updated:
             first = reason(detail)
             if left:
                 raise UpdateError(
-                    f"The update stopped halfway: {first} These files need a look: {_names(left)}. "
+                    f"Update stopped halfway: {first} These files need a look: {_names(left)}. "
                     f"Your branch still is at its old commit.\n{detail}"
                 )
             raise UpdateError(

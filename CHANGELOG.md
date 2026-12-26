@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+## 1.10.1 (2026-12-26)
+
+### Added
+
+- A turning circle at the bottom right while the tool works, also while it asks the server for updates in the background
+- **Recovery folder** in **History** opens the folder with all recovery copies
+
+### Changed
+
+- When a patch does not fit, the result waits until the server has answered. Until then the status bar shows that the repository is being checked for updates
+- The status bar has short status texts without the words Info and Note. The full message of an error is in the tooltip, in the Log and on the Commit page
+- The repository with **Scan**, **Check**, **Add** and **Open** is the first row of a patch. Name, size and title of the patch are below it
+- The pages of a patch are ordered **Compare**, **Notes**, **Commit**, **Patch**, **Log**, and so are <kbd>Ctrl</kbd>+<kbd>1</kbd> to <kbd>Ctrl</kbd>+<kbd>5</kbd>
+- Buttons that belong together all show their text. In narrow windows they all show only the icon
+- Tooltips read like **Apply (Ctrl+Enter)**, and the tooltip of a patch tab starts with the full file name
+- **Settings → System** has the titles **Windows context menu** and **Storage folder**
+- The code font size in Settings has visible buttons
+- The review box goes away after the apply, and the Commit page has its own button only where the main button does not commit
+- Same margins on all pages, one font for all buttons, and less text on the start page
+
+### Removed
+
+- **Copy commit message** from the bottom bar. The Commit and Notes pages and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> still copy it
+- **Recovery** from the bottom bar, see **History**
+
+### Fixed
+
+- A patch that was partly committed in another program ended in an internal error. The status bar now shows how many files are left
+
 ## 1.10.0 (2026-12-25)
 
 ### Added

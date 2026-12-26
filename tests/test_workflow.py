@@ -52,7 +52,7 @@ def test_close_when_done_waits_for_the_commit(qtbot, tmp_path, repo, patch, seco
     qtbot.waitUntil(lambda: tab._applied and window.idle(), timeout=10000)
     qtbot.wait(30)
     assert tab in window.tabs()
-    assert "Not committed yet" in tab.status_label.text()
+    assert "not committed" in tab.status_label.text()
     assert tab.apply_button.text().strip() == "Commit"
     tab.commit_panel.editor.setPlainText("Return two")
     tab.commit()
@@ -100,7 +100,7 @@ def test_close_option_does_not_hide_apply_problems(
     assert window.tab_count() == 1
     assert tab.status.tone in ("warn", "error")
     if result == "failure":
-        assert "Nothing was applied: simulated apply failure." in tab.status_label.text()
+        assert "Not applied: simulated apply failure" in tab.status_label.text()
         assert tab.apply_button.isEnabled()
 
 
@@ -126,7 +126,7 @@ def test_options_persist_and_save_failure_reverts(qtbot, tmp_path, repo, patch, 
     window._option_actions["close_after_apply"].setChecked(False)
     assert window._option_actions["close_after_apply"].isChecked()
     assert window.option("close_after_apply")
-    assert "could not be saved" in window.current_tab().status_label.text()
+    assert "not saved" in window.current_tab().status_label.text()
 
 
 def test_primary_label_follows_commit_options(qtbot, tmp_path, repo, patch):

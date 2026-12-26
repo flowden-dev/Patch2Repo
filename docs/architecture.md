@@ -80,7 +80,7 @@ flowchart LR
 | `theme.py`, `icons.py` | Palette, bundled fonts, style sheet, SVG icon engine |
 | `widgets.py` | Code editor, gutters, synchronized diff panes |
 | `overview.py` | Integrated change scrollbars, cached markers and count rendering |
-| `components.py` | Status banner, scan strip, repository picker, file checklist, tool palette, notes and commit views |
+| `components.py` | Status bar, number stepper, scan strip, repository picker, file checklist, tool palette, notes and commit views |
 | `peek.py` | Windows on top of the code: hover card, declarations, references, comments |
 | `codetools.py` | Connects a comparison with name lookups and review comments |
 | `dialogs.py` | Settings, About, keyboard shortcuts, new comments and problem dialogs |
@@ -246,7 +246,13 @@ describes the data.
 Each tab ends with a `StatusBanner`; the start page has its own. A message with the tone
 `busy` starts its animation and any other message ends it. Remarks during a running job,
 such as a refused close, go through `note` and give way to the running message after a
-moment, so they never stop the animation.
+moment, so they never stop the animation. `set_background` names work beside the message,
+such as an update check, and turns the same circle. The bar shows `brief(text)`, the first
+sentence without its period, and keeps the whole text in the tooltip.
+
+A patch that does not fit is often made for a newer version. While an update check for its
+repository runs, `ReviewTab._mismatch` keeps the result back and the status stays `busy`.
+`updates_changed` or `update_check_ended` shows it, whichever ends the check.
 
 `ReviewTab._doing` names the running step from the click until the chain ends. The main
 button and the step list read it, so a chain never looks finished between two steps.

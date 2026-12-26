@@ -133,7 +133,7 @@ def test_failed_undo_puts_the_result_back(repo, engine, applied, monkeypatch):
         return replace(source, target)
 
     monkeypatch.setattr("patch2repo.engine.os.replace", failing)
-    with pytest.raises(UndoError, match="nothing was undone"):
+    with pytest.raises(UndoError, match="Undo failed, nothing changed"):
         engine.undo(applied[1])
     now = {p: p.read_bytes() for p in repo.rglob("*") if p.is_file() and ".git" not in p.parts}
     assert now == state

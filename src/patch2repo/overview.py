@@ -265,10 +265,10 @@ class ChangeOverview(QScrollBar):
         if event.type() == QEvent.Type.ToolTip:
             block = self.block_at(event.pos().y())
             if block:
-                text = f"−{block.removed:,} removed · +{block.added:,} added\nClick to jump to this change."
+                text = f"−{block.removed:,} removed, +{block.added:,} added\nClick to jump to this change."
             else:
                 text = (
-                    "Red: removed · Green: added\nClick or drag to navigate the file. "
+                    "Red: removed, green: added\nClick or drag to navigate the file. "
                     "Up/Down selects changes."
                 )
             QToolTip.showText(event.globalPos(), text, self)
@@ -299,7 +299,7 @@ class ChangeCountDelegate(QStyledItemDelegate):
         painter.setFont(opt.font)
         red, green = f"−{removed:,}", f"+{added:,}"
         width = opt.fontMetrics.horizontalAdvance(green)
-        right = option.rect.adjusted(4, 0, -6, 0)
+        right = option.rect.adjusted(4, 0, -14, 0)
         painter.setPen(QColor(ADDED_COLOR if added else C.FAINT))
         painter.drawText(right, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, green)
         right.adjust(0, 0, -(width + 10), 0)
@@ -319,7 +319,7 @@ class ChangeCountDelegate(QStyledItemDelegate):
                     opt.fontMetrics.horizontalAdvance(text)
                     for text in (f"−{removed:,}", f"+{added:,}")
                 )
-                + 20
+                + 28
             )
             size = QSize(max(size.width(), width), size.height())
         return size

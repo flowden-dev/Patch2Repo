@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpinBox,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionComboBox,
@@ -211,13 +212,13 @@ class StepTrack(QWidget):
         "done": ("check-circle", "ok"),
         "failed": ("x-circle", "error"),
         "open": ("ring", "dim"),
+        "active": ("ring", "signal"),
     }
     COLORS = {"done": C.ADDED, "failed": C.REMOVED, "open": C.DIM, "active": C.SIGNAL}
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.steps: tuple[tuple[str, str], ...] = ()
-        self.frame = 0
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.hide()
 
@@ -229,11 +230,6 @@ class StepTrack(QWidget):
         self.setAccessibleName(", ".join(f"{name}: {state}" for name, state in steps))
         self.updateGeometry()
         self.update()
-
-    def set_frame(self, frame: int):
-        self.frame = frame
-        if any(state == "active" for _, state in self.steps):
-            self.update()
 
     def _widths(self) -> list[int]:
         metrics = QFontMetrics(mono(9, True))
@@ -253,11 +249,11 @@ class StepTrack(QWidget):
                 painter.setPen(QPen(QColor(C.LINE_STRONG), 1))
                 painter.drawLine(x + 6, 9, x + 19, 9)
                 x += 26
+            painter.drawPixmap(x, 1, icons.pixmap(*self.ICONS[state], 16, scale))
             if state == "active":
-                frame = icons.spinner("signal", 16, scale)[self.frame % icons.SPINNER_FRAMES]
-                painter.drawPixmap(x, 1, frame)
-            else:
-                painter.drawPixmap(x, 1, icons.pixmap(*self.ICONS[state], 16, scale))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(C.SIGNAL))
+                painter.drawEllipse(QRectF(x + 5.5, 6.5, 5, 5))
             painter.setFont(mono(9, state == "active"))
             painter.setPen(QColor(self.COLORS[state]))
             painter.drawText(QRect(x + 22, 0, width, 18), Qt.AlignmentFlag.AlignVCenter, name)
@@ -301,7 +297,7 @@ class ToolButton(QToolButton):
         self.setIconSize(QSize(18, 18))
         self.setFixedSize(34, 32)
         self.setToolTip(tip)
-        self.setAccessibleName(tip.split(" · ")[0])
+        self.setAccessibleName(tip.split(" (")[0])
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.count = 0
@@ -329,15 +325,60 @@ class ToolButton(QToolButton):
         painter.drawText(area, Qt.AlignmentFlag.AlignCenter, text)
 
 
-class StatusBanner(QFrame):
-    """The status bar: what happened last, or an animation while something is running."""
+class ElidedLabel(QLabel):
+    """One line that ends in dots when there is no room for it."""
 
-    TAGS = {"info": "info", "ok": "done", "warn": "note", "error": "fail", "busy": "work"}
+    def minimumSizeHint(self):
+        return QSize(40, super().minimumSizeHint().height())
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
+        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter, text)
+        painter.end()
+
+
+class Spinner(QWidget):
+    """A turning circle. Its place stays free while nothing runs, so nothing jumps."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(16, 16)
+        self.frame = -1
+
+    def turn(self, frame: int):
+        self.frame = frame
+        self.update()
+
+    def stop(self):
+        self.turn(-1)
+
+    def paintEvent(self, event):
+        if self.frame < 0:
+            return
+        frames = icons.spinner("signal", 16, self.devicePixelRatioF())
+        painter = QPainter(self)
+        painter.drawPixmap(0, 0, frames[self.frame % icons.SPINNER_FRAMES])
+        painter.end()
+
+
+def brief(text: str) -> str:
+    """The first sentence of a message without its period."""
+    first = text.strip().split("\n", 1)[0]
+    first = re.split(r"(?<=[.!?])\s+(?=[A-Z])", first, maxsplit=1)[0]
+    return first[:-1] if first.endswith(".") else first
+
+
+class StatusBanner(QFrame):
+    """The status bar: the last result on the left, running work on the right."""
+
     ICONS = {
-        "info": ("terminal", "signal"),
+        "info": ("info", "signal"),
         "ok": ("check-circle", "ok"),
         "warn": ("alert", "warn"),
         "error": ("x-circle", "error"),
+        "busy": ("refresh", "signal"),
     }
     INTERVAL = 40
     NOTE_TIME = 4000
@@ -348,20 +389,20 @@ class StatusBanner(QFrame):
         super().__init__(parent)
         self.setObjectName("status")
         self.setProperty("tone", "info")
+        self.setFixedHeight(34)
         row = QHBoxLayout(self)
-        row.setContentsMargins(14, 8, 14, 7)
+        row.setContentsMargins(14, 0, 14, 0)
         row.setSpacing(8)
         self.icon = QLabel()
         self.icon.setFixedSize(16, 16)
-        self.tag = QLabel()
-        self.tag.setObjectName("statusTag")
-        self.label = QLabel()
+        self.label = ElidedLabel()
         self.label.setTextFormat(Qt.TextFormat.PlainText)
-        self.label.setWordWrap(True)
-        self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.activity = QLabel()
+        self.activity.setObjectName("statusActivity")
         self.elapsed = QLabel()
         self.elapsed.setObjectName("statusTime")
         self.track = StepTrack()
+        self.spinner = Spinner()
         self.action = QToolButton()
         self.action.setObjectName("statusAction")
         self.action.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -370,15 +411,15 @@ class StatusBanner(QFrame):
         self.action.clicked.connect(self._act)
         self.action.hide()
         self._slot = None
-        row.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignTop)
-        row.addWidget(self.tag, 0, Qt.AlignmentFlag.AlignTop)
+        row.addWidget(self.icon)
         row.addWidget(self.label, 1)
-        row.addWidget(self.action, 0, Qt.AlignmentFlag.AlignVCenter)
-        row.addWidget(self.elapsed, 0, Qt.AlignmentFlag.AlignTop)
-        row.addSpacing(6)
-        row.addWidget(self.track, 0, Qt.AlignmentFlag.AlignTop)
+        row.addWidget(self.action)
+        row.addWidget(self.track)
+        row.addWidget(self.activity)
+        row.addWidget(self.elapsed)
+        row.addWidget(self.spinner)
         self.tone = ""
-        self.loading = False
+        self.background = ""
         self._frame = 0
         self._shown = ""
         self._message = ""
@@ -394,6 +435,10 @@ class StatusBanner(QFrame):
     @property
     def working(self) -> bool:
         return self.tone == "busy"
+
+    @property
+    def active(self) -> bool:
+        return self.working or bool(self.background)
 
     def offer(self, icon_name: str, text: str, slot, tip: str = ""):
         """A button for what to do about the message. It goes away with the message."""
@@ -425,10 +470,10 @@ class StatusBanner(QFrame):
         self._show(text, tone)
         self._note.start(self.NOTE_TIME)
 
-    def set_loading(self, loading: bool):
-        """Work of the window itself, such as opening files: only the line moves."""
-        if loading != self.loading:
-            self.loading = loading
+    def set_background(self, text: str):
+        """Work beside the message, such as asking the server. Shown next to the spinner."""
+        if text != self.background:
+            self.background = text
             self._animate()
 
     def _end_note(self):
@@ -438,47 +483,41 @@ class StatusBanner(QFrame):
         if tone != self._shown:
             self._shown = tone
             self.setProperty("tone", tone)
-            self.tag.setText(self.TAGS[tone])
-            for widget in (self, self.tag, self.label):
+            for widget in (self, self.label):
                 self.style().unpolish(widget)
                 self.style().polish(widget)
-        self.label.setText(text)
-        self._draw_icon()
-
-    def _draw_icon(self):
-        scale = self.devicePixelRatioF()
-        if self.working:
-            color = "warn" if self._shown == "warn" else "signal"
-            frame = icons.spinner(color, 16, scale)[self._frame % icons.SPINNER_FRAMES]
-            self.icon.setPixmap(frame)
-        else:
-            self.icon.setPixmap(icons.pixmap(*self.ICONS[self._shown], 16, scale))
+        self.label.setText(brief(text))
+        self.label.setToolTip(text)
+        self.icon.setPixmap(icons.pixmap(*self.ICONS[tone], 16, self.devicePixelRatioF()))
 
     def _animate(self):
-        if self.working or self.loading:
+        self.activity.setText("" if self.working else self.background)
+        self.activity.setVisible(bool(self.activity.text()))
+        if self.active:
+            self.spinner.turn(self._frame)
             if not self._timer.isActive():
                 self._timer.start()
         else:
             self._timer.stop()
+            self.spinner.stop()
         self.update()
 
     def _tick(self):
         self._frame += 1
+        self.spinner.turn(self._frame)
         if self.working:
-            self._draw_icon()
             seconds = self._clock.elapsed() // 1000
             text = ""
             if seconds >= 2:
                 text = f"{seconds} s" if seconds < 60 else f"{seconds // 60}:{seconds % 60:02}"
             if text != self.elapsed.text():
                 self.elapsed.setText(text)
-            self.track.set_frame(self._frame)
             self.ticked.emit(self._frame)
         self.update(0, 0, self.width(), 3)
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if not self.working and not self.loading:
+        if not self.active:
             return
         # a band of light that runs along the upper edge, once in about 1.6 seconds
         turn = 1600 // self.INTERVAL
@@ -494,6 +533,67 @@ class StatusBanner(QFrame):
         painter = QPainter(self)
         painter.fillRect(QRectF(0, 0, self.width(), 2), QColor(C.SIGNAL_LINE))
         painter.fillRect(QRectF(start, 0, length, 2), light)
+        painter.end()
+
+
+class Stepper(QWidget):
+    """A number between two buttons that make it smaller and larger."""
+
+    def __init__(self, low: int, high: int, value: int, unit: str, name: str, parent=None):
+        super().__init__(parent)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        self.box = QSpinBox()
+        self.box.setObjectName("stepperBox")
+        self.box.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        self.box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.box.setRange(low, high)
+        self.box.setSuffix(f" {unit}")
+        self.box.setAccessibleName(name)
+        self.box.setFixedWidth(64)
+        self.less = self._button("minus", "stepLess", "Smaller", self.box.stepDown)
+        self.more = self._button("plus", "stepMore", "Larger", self.box.stepUp)
+        for part in (self.less, self.box, self.more):
+            part.setFixedHeight(28)
+            row.addWidget(part)
+        self.box.valueChanged.connect(self._limits)
+        self.box.setValue(value)
+        self._limits()
+
+    def _button(self, icon_name: str, object_name: str, tip: str, slot) -> QToolButton:
+        button = QToolButton()
+        button.setObjectName(object_name)
+        button.setIcon(icons.icon(icon_name, "text"))
+        button.setIconSize(QSize(14, 14))
+        button.setFixedWidth(32)
+        button.setToolTip(tip)
+        button.setAccessibleName(tip)
+        button.setAutoRepeat(True)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.clicked.connect(slot)
+        return button
+
+    def _limits(self):
+        self.less.setEnabled(self.box.value() > self.box.minimum())
+        self.more.setEnabled(self.box.value() < self.box.maximum())
+
+    def value(self) -> int:
+        return self.box.value()
+
+
+def set_labels(buttons, shown: bool):
+    """Buttons that belong together show their text all or none."""
+    for button in buttons:
+        if button.property("labelled") == shown:
+            continue
+        button.setProperty("labelled", shown)
+        style = Qt.ToolButtonStyle
+        button.setToolButtonStyle(
+            style.ToolButtonTextBesideIcon if shown else style.ToolButtonIconOnly
+        )
+        button.style().unpolish(button)
+        button.style().polish(button)
 
 
 class ScanStrip(QWidget):
@@ -1010,23 +1110,17 @@ class EmptyState(QWidget):
         logo = QLabel()
         logo.setPixmap(app_pixmap(88, self.devicePixelRatioF()))
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title = QLabel("Drop patches here to start reviewing")
+        title = QLabel("Drop patches or a ZIP here")
         title.setObjectName("bigTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hint = QLabel(
-            "Right-click a patch, a ZIP bundle or a folder in Explorer and choose\n"
-            "Open with Patch2Repo, or open one here."
-        )
-        hint.setObjectName("dim")
-        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         buttons = QHBoxLayout()
         buttons.addStretch()
         self.open_button = QPushButton(icons.icon("folder-open", "void"), "  Open patch or ZIP")
         self.open_button.setObjectName("primary")
-        self.open_button.setToolTip("Open patches or a ZIP bundle · Ctrl+O")
+        self.open_button.setToolTip("Open patches or a ZIP bundle (Ctrl+O)")
         self.open_button.clicked.connect(self.open_requested)
         self.folder_button = QPushButton(icons.icon("folder"), "  Open folder")
-        self.folder_button.setToolTip("Open every patch in a folder · Ctrl+Shift+O")
+        self.folder_button.setToolTip("Open every patch in a folder (Ctrl+Shift+O)")
         self.folder_button.clicked.connect(self.folder_requested)
         self.add_button = QPushButton(icons.icon("folder-plus"), "  Add repository")
         self.add_button.clicked.connect(self.add_requested)
@@ -1056,8 +1150,7 @@ class EmptyState(QWidget):
         column.addWidget(logo)
         column.addSpacing(6)
         column.addWidget(title)
-        column.addWidget(hint)
-        column.addSpacing(10)
+        column.addSpacing(14)
         column.addLayout(buttons)
         column.addSpacing(18)
         column.addLayout(keys)
@@ -1170,7 +1263,7 @@ class NotesView(QScrollArea):
         page = QWidget()
         page.setObjectName("notesPage")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(18, 16, 18, 18)
+        layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(12)
         if not notes or not (notes.title or notes.commit or notes.summary or notes.todo):
             box = Card("No notes for this patch", "notes")
@@ -1250,7 +1343,7 @@ class NotesView(QScrollArea):
             card = Card("Commit message", "commit", "signal")
             copy = QPushButton(icons.icon("copy", "signal"), " Copy")
             copy.setObjectName("ghost")
-            copy.setToolTip("Copy commit message · Ctrl+Shift+C")
+            copy.setToolTip("Copy commit message (Ctrl+Shift+C)")
             copy.clicked.connect(self.copy_commit)
             card.head.addWidget(copy)
             box = QLabel(notes.commit)
@@ -1281,7 +1374,7 @@ class CommitPanel(QWidget):
         self.setObjectName("commitPage")
         self._original = ""
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
         head = QHBoxLayout()
         head.setSpacing(10)
@@ -1295,13 +1388,6 @@ class CommitPanel(QWidget):
         self.target.setTextFormat(Qt.TextFormat.RichText)
         head.addWidget(self.target, 1)
         layout.addLayout(head)
-        self.intro = QLabel(
-            "After Apply, this commits exactly the patch's files with the message below. "
-            "Other changes in the repository stay as they are."
-        )
-        self.intro.setObjectName("dim")
-        self.intro.setWordWrap(True)
-        layout.addWidget(self.intro)
         message_head = QHBoxLayout()
         label = QLabel("Message")
         label.setObjectName("cardTitle")
@@ -1316,7 +1402,7 @@ class CommitPanel(QWidget):
         self.reset.clicked.connect(lambda: self.editor.setPlainText(self._original))
         self.copy = QPushButton(icons.icon("copy", "signal"), " Copy")
         self.copy.setObjectName("ghost")
-        self.copy.setToolTip("Copy the commit message · Ctrl+Shift+C")
+        self.copy.setToolTip("Copy the commit message (Ctrl+Shift+C)")
         self.copy.clicked.connect(self.copy_requested)
         message_head.addWidget(self.reset)
         message_head.addWidget(self.copy)
@@ -1362,7 +1448,7 @@ class CommitPanel(QWidget):
         self.result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         bottom.addWidget(self.result, 1)
         self.button = QPushButton(icons.icon("commit", "signal"), " Commit")
-        self.button.setToolTip("Commit the applied files · Ctrl+Enter")
+        self.button.setToolTip("Commit the applied files (Ctrl+Enter)")
         self.button.clicked.connect(self.commit_requested)
         bottom.addWidget(self.button)
         layout.addLayout(bottom)

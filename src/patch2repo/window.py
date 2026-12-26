@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__, icons
-from .components import DropOverlay, EmptyState, app_pixmap, linked_options
+from .components import DropOverlay, EmptyState, app_pixmap, linked_options, set_labels
 from .engine import AlreadyUndone, Engine, read_recovery
 from .git import Git
 from .integration import (
@@ -45,7 +45,15 @@ from .integration import (
 )
 from .jobs import Job, Writer
 from .patch import Patch, PatchError
-from .review import TAB_COMMIT, TAB_COMPARE, TAB_LOG, TAB_NOTES, TAB_SOURCE, ReviewTab
+from .review import (
+    COMPACT_WIDTH,
+    TAB_COMMIT,
+    TAB_COMPARE,
+    TAB_LOG,
+    TAB_NOTES,
+    TAB_SOURCE,
+    ReviewTab,
+)
 from .review import same_root as _same_root
 from .sources import Expanded, Source, expand, is_patch_name, natural_key
 from .storage import HistoryEntry, Store, path_key
@@ -107,8 +115,8 @@ KEYS = {
     "close_tab": "Ctrl+W",
     "help": "F1",
 }
-READY = "Ready. Open patches, drop them here, or right-click one in Explorer."
-STILL_WORKING = "Still writing your changes. You can close this as soon as it is done."
+READY = "Ready"
+STILL_WORKING = "Writing in progress, closing not possible yet"
 WATCH_INTERVAL = 1500
 UPDATE_MEMORY = 30.0
 UPDATE_RECHECK = 120.0
@@ -225,6 +233,9 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.empty)
         layout.addWidget(self.stack, 1)
         self.overlay = DropOverlay(root)
+        # otherwise the first button of the header gets it
+        root.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        root.setFocus()
         self._build_actions()
 
     def _tool(self, icon_name, tip, slot, tone="dim", text="", object_name="ghost"):
@@ -236,7 +247,7 @@ class MainWindow(QMainWindow):
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             button.setProperty("labelled", True)
         button.setToolTip(tip)
-        button.setAccessibleName(tip.split(" · ")[0])
+        button.setAccessibleName(tip.split(" (")[0])
         button.setObjectName(object_name)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         if slot:
@@ -247,8 +258,8 @@ class MainWindow(QMainWindow):
         header = QWidget()
         header.setObjectName("header")
         row = QHBoxLayout(header)
-        row.setContentsMargins(14, 0, 10, 0)
-        row.setSpacing(10)
+        row.setContentsMargins(14, 0, 14, 0)
+        row.setSpacing(6)
         logo = QLabel()
         logo.setPixmap(app_pixmap(26, self.devicePixelRatioF()))
         row.addWidget(logo)
@@ -264,6 +275,7 @@ class MainWindow(QMainWindow):
         divider.setFixedHeight(22)
         row.addSpacing(4)
         row.addWidget(divider)
+        self.divider = divider
         row.addSpacing(2)
         self.tab_bar = QTabBar()
         self.tab_bar.setObjectName("patches")
@@ -294,22 +306,38 @@ class MainWindow(QMainWindow):
         row.addWidget(self.push_all_button)
         self.open_button = self._tool(
             "folder-open",
-            f"Open patches or a ZIP bundle · {KEYS['open']}",
+            f"Open patches or a ZIP ({KEYS['open']})",
             self.open_dialog,
-            "text",
-            "Open",
+            "dim",
+            "Open patch",
             "",
         )
         row.addWidget(self.open_button)
         self.history_button = self._tool(
-            "history", f"History of applied patches · {KEYS['history']}", self.show_history
+            "history",
+            f"History ({KEYS['history']})",
+            self.show_history,
+            "dim",
+            "History",
+            "",
         )
         row.addWidget(self.history_button)
         self.settings_button = self._tool(
-            "sliders", f"Settings · {KEYS['settings']}", lambda: self.settings()
+            "sliders",
+            f"Settings ({KEYS['settings']})",
+            lambda: self.settings(),
+            "dim",
+            "Settings",
+            "",
         )
         row.addWidget(self.settings_button)
-        self.menu_button = self._tool("menu", "More", None)
+        self.menu_button = self._tool("menu", "Menu", None, "dim", "Menu", "")
+        self.header_buttons = (
+            self.open_button,
+            self.history_button,
+            self.settings_button,
+            self.menu_button,
+        )
         self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         row.addWidget(self.menu_button)
         header.setFixedHeight(48)
@@ -559,7 +587,7 @@ class MainWindow(QMainWindow):
         target = tab.target()
         self.tab_bar.setTabToolTip(
             index,
-            f"{tab.title()}: {words}\n{tab.source.location}"
+            f"{tab.source.name}\n{words[:1].upper()}{words[1:]}\n{tab.source.location}"
             + (f"\nRepository: {target}" if target else ""),
         )
         if tab is self.current_tab():
@@ -576,9 +604,14 @@ class MainWindow(QMainWindow):
         has_tabs = self.tab_bar.count() > 0
         self.tab_bar.setVisible(has_tabs)
         self.no_tabs.setVisible(not has_tabs)
+        self.divider.setVisible(has_tabs)
         loading = self._job is not None or self._loader is not None
-        for status in (self.empty.status, *(t.status for t in self.tabs())):
-            status.set_loading(loading)
+        self.empty.status.set_background("Loading…" if loading else "")
+        for tab in self.tabs():
+            asking = tab.shows_updates() and self.update_running(tab.target())
+            tab.status.set_background(
+                "Loading…" if loading else "Checking for updates…" if asking else ""
+            )
         if not loading and self.empty.status.working:
             self.empty.show_status(READY)
         for control in (self.open_button, self.empty.open_button, self.empty.folder_button):
@@ -600,7 +633,7 @@ class MainWindow(QMainWindow):
         self.push_all_button.setText(f" Push all  {len(pushes)}")
         self.push_all_button.setEnabled(bool(pushes) and not running)
         self.push_all_button.setToolTip(
-            f"Push every committed patch · {KEYS['apply_all']}\n" + "\n".join(pushes[:10])
+            f"Push every committed patch ({KEYS['apply_all']})\n" + "\n".join(pushes[:10])
         )
         self.apply_all_button.setText(f" Apply all  {ready}" if ready else " Apply all")
         self.commit_all_button.setText(f" Commit all  {commits}" if commits else " Commit all")
@@ -614,7 +647,7 @@ class MainWindow(QMainWindow):
             )
         only = [t.title() for t in tabs if t.ready_to_apply() and t.commits_elsewhere()]
         self.apply_all_button.setToolTip(
-            f"{steps} every reviewed patch in tab order · {KEYS['apply_all']}"
+            f"{steps} every reviewed patch in tab order ({KEYS['apply_all']})"
             + (
                 "\nOnly applied: " + ", ".join(only[:10])
                 if only and self.option("commit_after_apply")
@@ -623,7 +656,7 @@ class MainWindow(QMainWindow):
             + ("\n" + "\n".join(ready_names[:10]) if ready_names else "")
         )
         self.commit_all_button.setToolTip(
-            f"Commit every applied patch with its message · {KEYS['apply_all']}"
+            f"Commit every applied patch with its message ({KEYS['apply_all']})"
         )
 
     def close_current(self):
@@ -858,6 +891,8 @@ class MainWindow(QMainWindow):
         if job is not None:
             job.token.cancel()
             self._retire([(job, "local", "")])
+            for tab in self.tabs():
+                tab.update_check_ended()
 
     def recent_update_state(self, root) -> UpdateState | None:
         """A result that still holds, so the server is not asked twice within moments."""
@@ -907,10 +942,13 @@ class MainWindow(QMainWindow):
                     self._repository_written(None, str(root))
             for tab in self.tabs():
                 tab._controls()
+                tab.update_check_ended()
+            self._update_chrome()
 
         job.finished.connect(finished)
         for tab in self.tabs():
             tab._controls()
+        self._update_chrome()
         job.start()
 
     def _show_update_state(self, key: str):
@@ -1024,7 +1062,7 @@ class MainWindow(QMainWindow):
         try:
             return self.store.repos()
         except Exception as exc:
-            self._status(f"Saved repositories could not be read: {exc}", "error")
+            self._status(f"Repository list not readable: {exc}", "error")
             return []
 
     def save(self, action) -> bool:
@@ -1059,8 +1097,8 @@ class MainWindow(QMainWindow):
     def _save_failed(self, error):
         tab = self.current_tab()
         if tab is not None:
-            tab.diagnostics.appendPlainText(f"Preferences could not be saved: {error}")
-        self._status(f"Preferences could not be saved: {error}", "error")
+            tab.diagnostics.appendPlainText(f"Settings not saved: {error}")
+        self._status(f"Settings not saved: {error}", "error")
         QMessageBox.warning(self, "Preferences could not be saved", str(error))
 
     def git_missing(self) -> bool:
@@ -1220,7 +1258,7 @@ class MainWindow(QMainWindow):
             return False
         self.select_tab(other)
         other.start_review()
-        other._status(f"{tab.title()} is reviewed. Continuing here.", "info")
+        other._status(f"{tab.title()} reviewed, next patch", "info")
         return True
 
     # batch apply and commit
@@ -1240,7 +1278,7 @@ class MainWindow(QMainWindow):
             self.push_all()
         else:
             self._status(
-                "Nothing to do for all patches yet. Review a patch and tick I have reviewed the changes.",
+                "No reviewed patch",
                 "warn",
             )
 
@@ -1281,7 +1319,7 @@ class MainWindow(QMainWindow):
                 self.store_update_state(state)
             tab = self.current_tab()
             if tab is not None and tab.status.working:
-                tab._status("Checked for updates.")
+                tab._status("Update check finished")
             self._decide_batch(kind, tabs, [self.update_state(root) for root in roots.values()])
 
         noun = "repository" if len(due) == 1 else "repositories"
@@ -1307,7 +1345,7 @@ class MainWindow(QMainWindow):
                 items.append((state, "", sorted(touched)))
             choice, stop = self.ask_update(kind, items)
         if choice == "cancel":
-            self._status("Nothing was applied." if kind == "apply" else "Nothing was committed.")
+            self._status("Apply cancelled" if kind == "apply" else "Commit cancelled")
             return
         if choice == "retry":
             for state in open_questions:
@@ -1324,11 +1362,11 @@ class MainWindow(QMainWindow):
             return
         if not tabs:
             self._status(
-                "Nothing to apply. Review a patch and tick I have reviewed the changes first."
+                "No reviewed patch to apply"
                 if kind == "apply"
-                else "Nothing to commit. Apply a patch first."
+                else "No applied patch to commit"
                 if kind == "commit"
-                else "Nothing to push. Commit a patch first.",
+                else "No commit to push",
                 "warn",
             )
             return
@@ -1388,27 +1426,27 @@ class MainWindow(QMainWindow):
         verb = {"apply": "Applied", "commit": "Committed", "push": "Pushed"}[batch["kind"]]
         done = len(batch["done"])
         noun = "patch" if done == 1 else "patches"
-        message = f"{verb} {done} {noun}."
+        message = f"{verb} {done} {noun}"
         tone = "ok"
         if any(t.offers_commit() for t in batch["done"]):
-            message += " Not committed yet: click Commit all to finish."
+            message += ", not committed"
         elif any(t.can_push() for t in batch["done"]):
-            message += " Click Push all to upload them."
+            message += ", not pushed"
         outside = sum(t.can_commit() and t.commits_elsewhere() for t in batch["done"])
         if outside:
-            message += f" {outside} to commit and push in your Git program."
+            message += f", {outside} to commit elsewhere"
         if batch["failed"]:
             stopped = batch["failed"][0]
             names = ", ".join(t.title() for t in batch["failed"][:5])
-            message = f"{verb} {done} of {batch['total']}. Failed: {names}"
+            message = f"{verb} {done} of {batch['total']}, failed: {names}"
         elif stopped is not None:
             left = len(batch["queue"])
-            message = f"{verb} {done} of {batch['total']}. Stopped at {stopped.title()}: {reason}"
+            message = f"{verb} {done} of {batch['total']}, stopped at {stopped.title()}: {reason}"
             if left:
-                message += f" {left} more not started."
+                message += f", {left} not started"
             tone = "warn"
         if batch["skipped"]:
-            message += " Skipped, review again: " + ", ".join(batch["skipped"][:5])
+            message += ", skipped: " + ", ".join(batch["skipped"][:5])
             tone = "warn"
         tab = stopped or self.current_tab()
         if tab is not None and tab in self.tabs():
@@ -1508,18 +1546,12 @@ class MainWindow(QMainWindow):
             message = READY
             tone = "info"
             if self.store.recovered:
-                message = (
-                    f"The settings file was damaged and has been set aside as {self.store.recovered.name}. "
-                    "Saved repositories need to be added again."
-                )
+                message = f"Settings reset, damaged file kept as {self.store.recovered.name}"
                 tone = "warn"
             elif self.store.migration_error:
                 message, tone = self.store.migration_error, "warn"
             elif self.store.migrated:
-                message = (
-                    "Patch to Repo is now Patch2Repo. Your settings, repositories and recovery "
-                    "copies moved to the new data folder."
-                )
+                message = "Settings moved from Patch to Repo"
             # an error from opening a patch meanwhile matters more than a greeting
             greeting = self._loader is None and self.empty.status.tone not in ("warn", "error")
             if not self.tabs() and (tone == "warn" or greeting):
@@ -1533,9 +1565,7 @@ class MainWindow(QMainWindow):
             self.empty.show_status(str(error).splitlines()[0], "error")
             self._update_empty_state()
             for tab in self.tabs():
-                tab._status(
-                    "Patch loaded. Git was not found. Set its location in Settings.", "warn"
-                )
+                tab._status("Git not found", "warn")
                 tab.tabs.setCurrentIndex(TAB_SOURCE)
 
         self._run("Looking for Git…", start, ready, failed, vital=False)
@@ -1575,9 +1605,8 @@ class MainWindow(QMainWindow):
 
     def _update_empty_state(self):
         repos = len(self.saved_repos())
-        git = self.git_version or ("Git not found" if self.git_missing() else "")
         noun = "repository" if repos == 1 else "repositories"
-        self.empty.facts.setText(f"{git}    {repos} saved {noun}".strip())
+        self.empty.facts.setText(f"{repos} saved {noun}")
 
     def open_dialog(self):
         if self._job is not None:
@@ -1679,7 +1708,7 @@ class MainWindow(QMainWindow):
             if expanded.warnings:
                 note = expanded.warnings[0]
             if skipped:
-                note = f"{skipped} patches were not opened. At most {MAX_TABS} can be open at once."
+                note = f"{skipped} patches not opened, limit is {MAX_TABS}"
             if note:
                 first._status(note, "warn")
             elif len(expanded.sources) > 1 and first.status.tone not in ("warn", "error"):
@@ -1699,13 +1728,13 @@ class MainWindow(QMainWindow):
         if not folder:
             return
         if not self.engine:
-            self._status("Git was not found. Set its location in Settings first.", "warn")
+            self._status("Git not found", "warn")
             return
         engine = self.engine
 
         def done(repo):
             if self.save(lambda: self.store.remember(repo.root)):
-                self._status(f"Saved {repo.root}", "ok")
+                self._status(f"Repository added: {repo.root.name}", "ok")
                 self.repos_changed()
 
         self._run(
@@ -1720,7 +1749,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 "Recovery copies",
-                "A recovery ZIP is saved here before each apply. Nothing has been applied yet.",
+                "No recovery copies yet.",
             )
 
     def open_data_folder(self):
@@ -1739,7 +1768,7 @@ class MainWindow(QMainWindow):
 
     def settings(self, page: str = ""):
         if self._job is not None or any(tab.busy() for tab in self.tabs()):
-            self._status("Wait for running checks to finish, then open Settings.", "warn")
+            self._status("Settings not available during a check", "warn")
             return
         from .dialogs import SettingsDialog
 
@@ -1766,7 +1795,7 @@ class MainWindow(QMainWindow):
                 try:
                     update_menu(self.store.folder, kinds)
                 except OSError as exc:
-                    warnings.append(f"The Explorer menu could not be changed: {exc}")
+                    warnings.append(f"Context menu not changed: {exc}")
             return git, version, warnings
 
         def done(result):
@@ -1790,10 +1819,10 @@ class MainWindow(QMainWindow):
             if warnings:
                 self._status(" ".join(warnings), "warn")
             elif not self.tabs():
-                self._status("Settings saved.", "ok")
+                self._status("Settings saved", "ok")
             self._update_empty_state()
 
-        self._run("Validating and saving settings…", save_settings, done)
+        self._run("Saving settings…", save_settings, done)
 
     def _forget_repos(self, paths) -> bool:
         def forget():
@@ -1811,9 +1840,7 @@ class MainWindow(QMainWindow):
         for tab in self.tabs():
             tab.forget_repos(paths)
         noun = "repository" if len(paths) == 1 else "repositories"
-        self._status(
-            f"Removed {len(paths)} {noun} from the saved list. Their folders are untouched."
-        )
+        self._status(f"Removed {len(paths)} {noun} from the list")
         self._update_empty_state()
         return True
 
@@ -1823,14 +1850,12 @@ class MainWindow(QMainWindow):
 
         def done(warnings):
             if install:
-                message = "Explorer menu installed. Right-click a patch, a ZIP or a folder and choose Open with Patch2Repo."
+                message = "Context menu installed"
                 if warnings:
-                    message += " " + " ".join(warnings)
+                    message += f", {len(warnings)} warnings: " + " ".join(warnings)
                 self._status(message, "warn" if warnings else "ok")
             else:
-                self._status(
-                    "Explorer menu removed. Saved repositories and recovery copies are kept.", "ok"
-                )
+                self._status("Context menu removed", "ok")
 
         def work():
             if install:
@@ -1845,21 +1870,15 @@ class MainWindow(QMainWindow):
 
     def shortcut_steps(self):
         """(icon, title, detail, keys) for the steps every patch goes through."""
-        confirm = (
-            "Automatic after the last change."
-            if self.option("confirm_when_reviewed")
-            else "Ticks the box next to Apply."
-        )
-        apply = "Press again to commit, then push."
+        confirm = "Automatic" if self.option("confirm_when_reviewed") else "The review box"
+        apply = "Then commit and push"
         if self.option("commit_after_apply"):
-            apply = (
-                "Commits and pushes too." if self.option("push_after_commit") else "Commits too."
-            )
+            apply = "With commit and push" if self.option("push_after_commit") else "With commit"
         return (
             (
                 "chevron-down",
                 "Next change",
-                "Continues in the next file.",
+                "Across all files",
                 KEYS["next_change"],
             ),
             ("check-circle", "Confirm", confirm, KEYS["confirm"]),
@@ -1948,6 +1967,7 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.overlay.setGeometry(self.centralWidget().rect())
+        set_labels(self.header_buttons, self.width() >= COMPACT_WIDTH)
 
     def _dropped(self, event) -> list[str]:
         urls = event.mimeData().urls()
@@ -1987,9 +2007,7 @@ class MainWindow(QMainWindow):
         if checking is not None and not self._close_warned:
             self._close_warned = True
             self.select_tab(checking)
-            self._status(
-                "Not applied yet, still checking for updates. Close again to stop here.", "warn"
-            )
+            self._status("Update check running, close again to stop it", "warn")
             event.ignore()
             return
         if not self._closing_done:

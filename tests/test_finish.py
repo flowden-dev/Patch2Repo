@@ -81,7 +81,7 @@ def test_going_through_needs_a_message_and_a_review(qtbot, tmp_path, repo, patch
     tab.ack.setChecked(True)
     assert not tab.go_through()
     assert tab.tabs.currentIndex() == TAB_COMMIT
-    assert "commit message first" in tab.status_label.text()
+    assert "Commit message missing" in tab.status_label.text()
     assert not run(repo, "status", "--porcelain")
     assert not tab._through
 
@@ -91,7 +91,7 @@ def test_going_through_without_a_server_stops_after_the_commit(qtbot, tmp_path, 
     tab.ack.setChecked(True)
     assert tab.go_through()
     qtbot.waitUntil(lambda: tab.stage == "committed" and window.idle(), timeout=15000)
-    assert "not on a server yet" in tab.status_label.text()
+    assert "no upstream branch" in tab.status_label.text()
     assert not tab._through
 
 
@@ -174,7 +174,7 @@ def test_undo_brings_the_review_back(qtbot, tmp_path, repo, patch):
     qtbot.mouseClick(tab.undo_button, LEFT)
     qtbot.waitUntil(lambda: not tab._applied and window.idle(), timeout=10000)
     assert (repo / "hello.cpp").read_bytes() == before
-    assert "Undone. 1 file is back" in tab.status_label.text()
+    assert "Apply undone, 1 file restored" in tab.status_label.text()
     assert not tab.ack.isChecked()
     assert not tab.undo_button.isVisible()
     assert window.store.history()[0].undone
@@ -339,8 +339,6 @@ def test_bottom_bar_always_fits(qtbot, tmp_path, repo, patch, width):
     shown = [
         button
         for button in (
-            tab.copy_commit_button,
-            tab.backup_button,
             tab.undo_button,
             tab.apply_button,
             tab.once_button,
@@ -348,7 +346,7 @@ def test_bottom_bar_always_fits(qtbot, tmp_path, repo, patch, width):
         )
         if button.isVisible()
     ]
-    assert len(shown) == 6
+    assert len(shown) == 4
     edges = [
         (b.mapTo(tab, QPoint(0, 0)).x(), b.mapTo(tab, QPoint(b.width(), 0)).x()) for b in shown
     ]

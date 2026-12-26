@@ -92,7 +92,7 @@ def _tool(icon_name: str, tip: str, slot=None, tone: str = "dim") -> QToolButton
     button.setIcon(icons.icon(icon_name, tone))
     button.setIconSize(QSize(16, 16))
     button.setToolTip(tip)
-    button.setAccessibleName(tip.split(" · ")[0])
+    button.setAccessibleName(tip.split(" (")[0])
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     if slot:
@@ -516,8 +516,8 @@ class PeekPopup(LoosePanel):
         row = QHBoxLayout(head)
         row.setContentsMargins(8, 6, 8, 6)
         row.setSpacing(7)
-        self.back_button = _tool("arrow-left", "Back · Alt+Left", self.back)
-        self.forward_button = _tool("arrow-right", "Forward · Alt+Right", self.forward)
+        self.back_button = _tool("arrow-left", "Back (Alt+Left)", self.back)
+        self.forward_button = _tool("arrow-right", "Forward (Alt+Right)", self.forward)
         self.icon = QLabel()
         self.icon.setFixedSize(18, 18)
         self.title = QLabel()
@@ -531,8 +531,8 @@ class PeekPopup(LoosePanel):
         row.addWidget(self.icon)
         row.addWidget(self.title)
         row.addSpacing(8)
-        self.declaration_chip = self._chip("declaration", "Declaration · F12")
-        self.references_chip = self._chip("references", "References in the repository · Shift+F12")
+        self.declaration_chip = self._chip("declaration", "Declaration (F12)")
+        self.references_chip = self._chip("references", "References in the repository (Shift+F12)")
         self.untouched_chip = self._chip("ring", "Only places the patch does not change", "warn")
         self.untouched_chip.setObjectName("chipWarn")
         self.declaration_chip.clicked.connect(lambda: self.show_mode("declaration"))
@@ -541,9 +541,9 @@ class PeekPopup(LoosePanel):
         for chip in (self.declaration_chip, self.references_chip, self.untouched_chip):
             row.addWidget(chip)
         row.addStretch()
-        self.go_button = _tool("columns", "Show in the comparison · Enter", self.go, "signal")
-        self.editor_button = _tool("code", "Open in editor · Ctrl+E", self.open_editor)
-        self.close_button = _tool("x", "Close · Esc", self.close)
+        self.go_button = _tool("columns", "Show in the comparison (Enter)", self.go, "signal")
+        self.editor_button = _tool("code", "Open in editor (Ctrl+E)", self.open_editor)
+        self.close_button = _tool("x", "Close (Esc)", self.close)
         for button in (self.go_button, self.editor_button, self.close_button):
             row.addWidget(button)
         return head
@@ -557,7 +557,7 @@ class PeekPopup(LoosePanel):
         chip.setIconSize(QSize(14, 14))
         chip.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         chip.setToolTip(tip)
-        chip.setAccessibleName(tip.split(" · ")[0])
+        chip.setAccessibleName(tip.split(" (")[0])
         chip.setCursor(Qt.CursorShape.PointingHandCursor)
         chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         return chip
@@ -792,7 +792,7 @@ class PeekPopup(LoosePanel):
         words = {"check-circle": "Changed by the patch", "ring": "Not changed by the patch"}
         if look[:2] == ("declaration", "warn"):
             words["declaration"] = "Declaration, not changed by the patch"
-        where = f" · {source.scope}" if isinstance(source, Reference) and source.scope else ""
+        where = f" in {source.scope}" if isinstance(source, Reference) and source.scope else ""
         item.setToolTip(words.get(look[0], "Declaration") + where)
         self.list.addItem(item)
 
@@ -1013,7 +1013,7 @@ class RemarkPopup(Panel):
         head.addWidget(label, 1)
         self.delete_button = _tool("trash", "Delete the comment", self._delete)
         self.delete_button.setVisible(bool(text))
-        self.close_button = _tool("x", "Cancel · Esc", self.cancel)
+        self.close_button = _tool("x", "Cancel (Esc)", self.cancel)
         head.addWidget(self.delete_button)
         head.addWidget(self.close_button)
         layout.addLayout(head)
@@ -1026,7 +1026,7 @@ class RemarkPopup(Panel):
         foot.addStretch()
         self.save_button = QPushButton(icons.icon("check", "signal"), " Save")
         self.save_button.setObjectName("batch")
-        self.save_button.setToolTip("Save the comment · Ctrl+Enter")
+        self.save_button.setToolTip("Save the comment (Ctrl+Enter)")
         self.save_button.clicked.connect(self.close)
         foot.addWidget(self.save_button)
         layout.addLayout(foot)
@@ -1126,7 +1126,7 @@ class RemarksPopup(Panel):
         self.clear_button = _tool("trash", "Delete all comments", self._clear)
         self.copy_button = QPushButton(icons.icon("copy", "signal"), " Copy all")
         self.copy_button.setObjectName("batch")
-        self.copy_button.setToolTip("Copy all comments as one message · Ctrl+Shift+M")
+        self.copy_button.setToolTip("Copy all comments as one message (Ctrl+Shift+M)")
         self.copy_button.clicked.connect(self._copy)
         row.addWidget(self.clear_button)
         row.addWidget(self.copy_button)

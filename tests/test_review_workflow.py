@@ -56,7 +56,7 @@ def test_f8_walks_every_change_across_files_and_tracks_review(qtbot, tmp_path, r
     wait_idle(qtbot, window)
     qtbot.waitUntil(lambda: tab._current == 1)
     assert tab.diff.change_index == 1
-    assert "Wrapped" in tab.status_label.text()
+    assert "Continued at the last file" in tab.status_label.text()
 
 
 def test_review_marks_toggle_by_keyboard_and_reset_on_check(qtbot, tmp_path, repo):
@@ -129,16 +129,15 @@ def test_report_notes_and_commit_message_copy(qtbot, tmp_path, repo, patch):
     tab = ready(qtbot, window)
     assert tab.notes.title == "Return two"
     assert tab.note_title.text() == "Return two"
-    assert tab.tabs.tabText(2) == "Notes  1"
-    assert tab.copy_commit_button.isVisible()
+    assert tab.tabs.tabText(1) == "Notes  1"
     assert tab.commit_panel.message() == "Return two from main"
     QApplication.clipboard().setText("")
     tab.ack.setChecked(True)
     tab.apply()
     qtbot.waitUntil(lambda: tab._job is None and tab._applied, timeout=10000)
     assert QApplication.clipboard().text() == "Return two from main"
-    assert "Commit message copied" in tab.status_label.text()
-    assert "To do: Rebuild." in tab.status_label.text()
+    assert "commit message copied" in tab.status_label.text()
+    assert "1 open task in Notes" in tab.status_label.text()
 
 
 def test_empty_state_scan_strip_and_dock(qtbot, tmp_path, repo, patch):

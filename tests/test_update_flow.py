@@ -1,6 +1,7 @@
 """Applying patches to repositories that other people push to, through the real window."""
 
 import subprocess
+import threading
 import time
 
 import pytest
@@ -10,8 +11,9 @@ from PySide6.QtWidgets import QLabel, QPushButton
 
 from patch2repo import cancel
 from patch2repo.dialogs import UpdateDialog
+from patch2repo.review import TAB_LOG
 from patch2repo.storage import Store
-from patch2repo.updates import Incoming, UpdateState
+from patch2repo.updates import Incoming, UpdateState, check
 from patch2repo.window import MainWindow
 
 LINES = [f"line {i}\n" for i in range(60)]
@@ -107,7 +109,7 @@ def opened(qtbot, tmp_path):
     """Opens patches in a window whose update questions are answered from a list."""
     windows = []
 
-    def open_patches(patches, repos, options=(), answers=(), messages=True, off=()):
+    def open_patches(patches, repos, options=(), answers=(), messages=True, off=(), wait=True):
         store = Store(tmp_path / f"settings-{len(windows)}")
         for team in repos:
             store.remember(team.repo)
@@ -134,7 +136,14 @@ def opened(qtbot, tmp_path):
         window.ask_update = ask
         window.show()
         qtbot.waitUntil(
-            lambda: window.tab_count() == len(paths) and window.idle(),
+            lambda: (
+                window.tab_count() == len(paths)
+                and (
+                    window.idle()
+                    if wait
+                    else window.engine is not None and not any(t.busy() for t in window.tabs())
+                )
+            ),
             timeout=20000,
         )
         for (name, _), tab in zip(patches, window.tabs(), strict=True):
@@ -262,9 +271,7 @@ def test_apply_only_leaves_the_branch_alone(qtbot, team, opened, prepare, option
     assert team.on_server() == server
     assert "patched" in (team.repo / "main.txt").read_text()
     message = tab.status_label.text()
-    assert ("Not committed, because main is 1 commit behind origin/main" in message) == bool(
-        options
-    )
+    assert ("not committed (1 commit behind origin/main)" in message) == bool(options)
 
 
 @pytest.mark.parametrize("prepare", [elsewhere_changed, same_file_changed, diverged, offline])
@@ -275,7 +282,7 @@ def test_cancel_changes_nothing_and_can_be_repeated(qtbot, team, opened, prepare
     window = opened([("p", patch)], [team], CHAIN, ["cancel", "skip"])
     tab = go(qtbot, window)
     assert tab.stage == "review"
-    assert tab.status_label.text() == "Nothing was applied."
+    assert tab.status_label.text() == "Apply cancelled"
     assert tab.ack.isChecked()
     assert tab.apply_button.isEnabled()
     assert team.subjects() == before
@@ -293,7 +300,7 @@ def test_update_that_changes_the_same_file_needs_a_new_review(qtbot, team, opene
     tab = go(qtbot, window)
     assert window.questions[0][1][0][1:] == ("ready", ["main.txt"])
     assert tab.stage == "review"
-    assert "review it again" in tab.status_label.text()
+    assert "review reset" in tab.status_label.text()
     assert not tab.ack.isChecked()
     assert not team.changed()
     assert "team" in tab.review.before[0].content.decode()
@@ -310,7 +317,7 @@ def test_update_that_changes_the_same_line_explains_the_conflict(qtbot, team, op
     window = opened([("p", patch)], [team], CHAIN, ["update"])
     tab = go(qtbot, window)
     assert window.questions[0][1][0][1] == "conflict"
-    assert "the lines it changes in main.txt are different now" in tab.status_label.text()
+    assert "No longer matches: main.txt was changed" in tab.status_label.text()
     assert (team.repo / "main.txt").read_text() == text({5: "team"})
     assert not tab.apply_button.isEnabled()
 
@@ -321,7 +328,7 @@ def test_update_that_contains_the_patch_ends_there(qtbot, team, opened):
     window = opened([("p", patch)], [team], CHAIN, ["update"])
     tab = go(qtbot, window)
     assert window.questions[0][1][0][1] == "applied"
-    assert "Already applied, committed and pushed" in tab.status_label.text()
+    assert "Already applied and pushed" in tab.status_label.text()
     assert not tab.update_button.isVisibleTo(tab)
     assert not team.changed()
 
@@ -435,13 +442,13 @@ def test_the_button_updates_and_keeps_the_review(qtbot, team, opened):
     team.team_pushes()
     window = opened([("p", patch)], [team])
     tab = window.current_tab()
-    assert "main is 1 commit behind origin/main" in tab.status_label.text()
+    assert "1 commit behind origin/main" in tab.status_label.text()
     assert "Teamwork" in tab.update_button.toolTip()
     tab.ack.setChecked(True)
     qtbot.mouseClick(tab.update_button, Qt.MouseButton.LeftButton)
     settle(qtbot, window)
     assert team.subjects() == ["Teamwork", "Start"]
-    assert "Still fits app after the update" in tab.status_label.text()
+    assert "Still matches after the update" in tab.status_label.text()
     assert tab.ack.isChecked()
     assert tab.update_button.text().strip() == "Up to date"
     go(qtbot, window)
@@ -455,7 +462,7 @@ def test_a_patch_for_the_newer_version_fits_after_the_update(qtbot, team, opened
     window = opened([("p", patch)], [team], CHAIN)
     tab = window.current_tab()
     assert tab.review is None
-    assert "does not fit app yet, but main is 1 commit behind" in tab.status_label.text()
+    assert "Does not match app, 1 commit behind" in tab.status_label.text()
     qtbot.mouseClick(tab.update_button, Qt.MouseButton.LeftButton)
     settle(qtbot, window)
     assert tab.review is not None
@@ -472,7 +479,7 @@ def test_the_button_never_replaces_local_work(qtbot, team, opened):
     qtbot.mouseClick(tab.update_button, Qt.MouseButton.LeftButton)
     settle(qtbot, window)
     assert "other.txt" in tab.status_label.text()
-    assert "Nothing was changed" in tab.status_label.text()
+    assert "Update blocked by local changes" in tab.status_label.text()
     go(qtbot, window)
     assert tab.stage == "review"
     assert (team.repo / "other.txt").read_text() == "my edit"
@@ -615,7 +622,7 @@ def test_apply_all_skips_patches_that_need_a_new_review(qtbot, tmp_path, opened)
     window.apply_all()
     settle(qtbot, window)
     assert (first.stage, second.stage) == ("review", "pushed")
-    assert "Skipped, review again: 0-one.patch" in window.current_tab().status_label.text()
+    assert "skipped: 0-one.patch" in window.current_tab().status_label.text()
     go(qtbot, window, first)
     assert first.stage == "pushed"
     assert len(window.questions) == 1
@@ -647,7 +654,7 @@ def test_commit_without_the_update_holds_back_the_push(qtbot, team, opened):
         window.set_option(key, True)
     go(qtbot, window)
     assert tab.stage == "committed"
-    assert "Not pushed, because main is 1 commit behind" in tab.status_label.text()
+    assert "not pushed (1 commit behind" in tab.status_label.text()
     assert team.on_server() == ["Teamwork", "Start"]
 
 
@@ -693,7 +700,7 @@ def test_a_push_that_loses_the_race_is_explained(qtbot, team, opened, monkeypatc
     monkeypatch.setattr(window.engine, "commit", slow_commit)
     tab = go(qtbot, window)
     assert tab.stage == "committed"
-    assert "Pull in your Git program first." in tab.status_label.text()
+    assert "Push refused, the server has newer commits" in tab.status_label.text()
     assert "Click Push to try again" not in tab.status_label.text()
 
 
@@ -739,7 +746,7 @@ def test_closing_during_a_check(qtbot, team, opened, monkeypatch):
     tab.apply()
     qtbot.waitUntil(lambda: tab._job is not None)
     assert not window.close()
-    assert "Not applied yet" in tab.status_label.text()
+    assert "Update check running" in tab.status_label.text()
     started = time.monotonic()
     assert window.close()
     assert time.monotonic() - started < 2
@@ -863,3 +870,107 @@ def test_names_from_the_server_are_shown_as_plain_text(qtbot, tmp_path):
     qtbot.addWidget(dialog)
     label = next(x for x in dialog.findChildren(QLabel) if x.objectName() == "commitText")
     assert label.textFormat() == Qt.TextFormat.PlainText
+
+
+@pytest.fixture
+def slow_server(monkeypatch):
+    """The server answers once the event is set."""
+    answer = threading.Event()
+
+    def slow(*args, **kwargs):
+        assert answer.wait(20)
+        return check(*args, **kwargs)
+
+    monkeypatch.setattr("patch2repo.window.check_updates", slow)
+    yield answer
+    answer.set()
+
+
+def for_newer(team):
+    """A patch that only fits after the teammate's commit."""
+    patch = team.patch({5: "patched on top"}, base=text({5: "team"}))
+    team.team_pushes({5: "team"}, "main.txt")
+    return patch
+
+
+# a patch that does not fit while the server is still being asked
+
+
+def test_a_mismatch_waits_for_the_server(qtbot, team, opened, slow_server):
+    window = opened([("p", for_newer(team))], [team], wait=False)
+    tab = window.current_tab()
+    assert tab.review is None
+    assert tab.status_label.text() == "Checking app for updates…"
+    assert tab.status.working
+    assert tab.status.spinner.frame >= 0
+    assert tab.state()[2] == "working"
+    frame = tab.status.spinner.frame
+    qtbot.waitUntil(lambda: tab.status.spinner.frame > frame + 3, timeout=3000)
+    assert "match" not in tab.status_label.text()
+    slow_server.set()
+    qtbot.waitUntil(lambda: not tab.status.active, timeout=10000)
+    assert tab.status_label.text() == "Does not match app, 1 commit behind origin/main"
+    assert tab.status.tone == "warn"
+    assert tab.status.spinner.frame == -1
+    assert tab.update_button.isEnabled()
+    qtbot.mouseClick(tab.update_button, Qt.MouseButton.LeftButton)
+    settle(qtbot, window)
+    assert tab.review is not None
+
+
+@pytest.mark.parametrize("away", [False, True])
+def test_the_mismatch_is_shown_when_the_server_has_no_answer(
+    qtbot, team, opened, slow_server, away
+):
+    patch = team.patch({5: "patched on top"}, base=text({5: "other"}))
+    if away:
+        team.goes_offline()
+    window = opened([("p", patch)], [team], wait=False)
+    tab = window.current_tab()
+    assert tab.status.working
+    slow_server.set()
+    qtbot.waitUntil(lambda: not tab.status.active, timeout=10000)
+    assert tab.status.tone == "warn"
+    assert "match" in tab.status_label.text()
+    assert "behind" not in tab.status_label.text()
+    assert tab.state()[2] != "working"
+    assert tab.tabs.currentIndex() == TAB_LOG
+
+
+def test_switching_the_check_off_shows_the_mismatch(qtbot, team, opened, slow_server):
+    window = opened([("p", for_newer(team))], [team], wait=False)
+    tab = window.current_tab()
+    assert tab.status.working
+    window.set_checks_updates(tab.target(), False)
+    assert tab.status.tone == "warn"
+    assert not tab.status.active
+
+
+def test_checking_again_while_the_server_is_asked(qtbot, team, opened, slow_server):
+    window = opened([("p", for_newer(team))], [team], wait=False)
+    tab = window.current_tab()
+    qtbot.mouseClick(tab.check_button, Qt.MouseButton.LeftButton)
+    assert tab.busy()
+    qtbot.waitUntil(lambda: not tab.busy(), timeout=10000)
+    assert tab.status_label.text() == "Checking app for updates…"
+    slow_server.set()
+    qtbot.waitUntil(lambda: not tab.status.active, timeout=10000)
+    assert "1 commit behind" in tab.status_label.text()
+
+
+def test_a_fitting_patch_can_be_reviewed_while_the_server_is_asked(
+    qtbot, team, opened, slow_server
+):
+    patch = team.patch({5: "patched"})
+    team.team_pushes()
+    window = opened([("p", patch)], [team], wait=False)
+    tab = window.current_tab()
+    assert tab.review is not None
+    assert not tab.status.working
+    assert tab.status.active
+    assert tab.status.activity.text() == "Checking for updates…"
+    assert tab.status.spinner.frame >= 0
+    slow_server.set()
+    qtbot.waitUntil(lambda: not tab.status.active, timeout=10000)
+    assert tab.status.activity.text() == ""
+    assert tab.status_label.text() == "Matches app, 1 commit behind origin/main"

@@ -58,6 +58,7 @@ from .components import (
     ToolPalette,
     file_tag,
     primary_text,
+    set_labels,
 )
 from .desktop import missing_editor_message, open_in_editor, resolve_editor, reveal
 from .diff import display_text, utf16_length
@@ -92,7 +93,7 @@ from .updates import check as check_updates
 from .updates import update as install_update
 from .widgets import DiffView, SourceEditor
 
-TAB_COMPARE, TAB_SOURCE, TAB_NOTES, TAB_COMMIT, TAB_LOG = range(5)
+TAB_COMPARE, TAB_NOTES, TAB_COMMIT, TAB_SOURCE, TAB_LOG = range(5)
 COMPACT_WIDTH = 1200
 STAGES = ("review", "applied", "committed", "pushed")
 WORKING = {
@@ -129,11 +130,8 @@ def misfit_text(error) -> str:
     """Explain a patch that stopped fitting after something else changed its files."""
     clash = re.search(r"patch failed: (.+):\d+", str(error))
     if clash:
-        return (
-            f"This patch no longer fits: the lines it changes in {clash[1]} are different now. "
-            "It needs a new version. Details are in the Log tab."
-        )
-    return "The patch could not be checked again: " + str(error).splitlines()[0]
+        return f"No longer matches: {clash[1]} was changed"
+    return "Check failed: " + str(error).splitlines()[0]
 
 
 def same_patch(backup: Path, patch: Patch) -> bool:
@@ -184,6 +182,9 @@ class ReviewTab(QWidget):
         self._draft_editable = False
         self._source_wanted = False
         self._source_loading = False
+        self._ready_shown = False
+        # the result to show once the server has answered
+        self._awaiting = ""
         self._source_editing = False
         self._applied = False
         self._stage = "review"
@@ -247,7 +248,7 @@ class ReviewTab(QWidget):
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             button.setProperty("labelled", True)
         button.setToolTip(tip)
-        button.setAccessibleName(tip.split(" · ")[0])
+        button.setAccessibleName(tip.split(" (")[0])
         button.setObjectName(object_name)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         if slot:
@@ -269,7 +270,50 @@ class ReviewTab(QWidget):
         strip.setObjectName("strip")
         column = QVBoxLayout(strip)
         column.setContentsMargins(14, 10, 14, 10)
-        column.setSpacing(8)
+        column.setSpacing(9)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.repos = RepoCombo()
+        self.repos.setMinimumContentsLength(30)
+        self.repos.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.repos.setPlaceholderText("Select or add a repository")
+        self.repos.setAccessibleName("Repository")
+        self.repos.currentIndexChanged.connect(self._repo_changed)
+        row.addWidget(self.repos, 1)
+        self.scan_strip = ScanStrip()
+        self.scan_strip.picked.connect(self._pick_repo)
+        row.addSpacing(4)
+        row.addWidget(self.scan_strip)
+        row.addSpacing(4)
+        self.update_button = QPushButton("")
+        self.update_button.setObjectName("updates")
+        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_button.clicked.connect(self._update_clicked)
+        self.update_button.hide()
+        row.addWidget(self.update_button)
+        self.detect_button = self._tool(
+            "scan", f"Scan saved repositories ({keys['scan']})", self.detect, "dim", "Scan", ""
+        )
+        self.check_button = self._tool(
+            "shield-check", f"Check again ({keys['check']})", self.check, "dim", "Check", ""
+        )
+        self.add_button = self._tool(
+            "folder-plus", "Add a repository", self.add_repo, "dim", "Add", ""
+        )
+        self.folder_button = self._tool(
+            "folder", "Open the repository folder", self._open_repo, "dim", "Open", ""
+        )
+        self.repo_buttons = (
+            self.detect_button,
+            self.check_button,
+            self.add_button,
+            self.folder_button,
+        )
+        for button in self.repo_buttons:
+            row.addWidget(button)
+        column.addLayout(row)
         identity = QHBoxLayout()
         identity.setSpacing(10)
         self.patch_icon = QLabel()
@@ -301,41 +345,6 @@ class ReviewTab(QWidget):
         self.origin.setTextFormat(Qt.TextFormat.PlainText)
         identity.addWidget(self.origin)
         column.addLayout(identity)
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        self.repos = RepoCombo()
-        self.repos.setMinimumContentsLength(30)
-        self.repos.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-        )
-        self.repos.setPlaceholderText("Select or add a repository")
-        self.repos.setAccessibleName("Repository")
-        self.repos.currentIndexChanged.connect(self._repo_changed)
-        row.addWidget(self.repos, 1)
-        self.scan_strip = ScanStrip()
-        self.scan_strip.picked.connect(self._pick_repo)
-        row.addSpacing(4)
-        row.addWidget(self.scan_strip)
-        row.addSpacing(4)
-        self.update_button = QPushButton("")
-        self.update_button.setObjectName("updates")
-        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.update_button.clicked.connect(self._update_clicked)
-        self.update_button.hide()
-        row.addWidget(self.update_button)
-        self.detect_button = self._tool(
-            "scan", f"Scan saved repositories · {keys['scan']}", self.detect, "signal", "Scan", ""
-        )
-        self.check_button = self._tool(
-            "shield-check", f"Check again · {keys['check']}", self.check, "dim", "Check", ""
-        )
-        self.add_button = self._tool(
-            "folder-plus", "Add a repository", self.add_repo, "dim", "Add", ""
-        )
-        self.folder_button = self._tool("folder", "Open the repository folder", self._open_repo)
-        for button in (self.detect_button, self.check_button, self.add_button, self.folder_button):
-            row.addWidget(button)
-        column.addLayout(row)
         return strip
 
     def _build_workspace(self):
@@ -349,7 +358,7 @@ class ReviewTab(QWidget):
         side.setContentsMargins(0, 0, 0, 0)
         side.setSpacing(0)
         head = QHBoxLayout()
-        head.setContentsMargins(12, 10, 12, 8)
+        head.setContentsMargins(14, 12, 14, 8)
         head.setSpacing(6)
         title = QLabel("Files")
         title.setObjectName("section")
@@ -364,12 +373,12 @@ class ReviewTab(QWidget):
         side.addLayout(head)
         self.meter = ReviewMeter()
         meter_row = QHBoxLayout()
-        meter_row.setContentsMargins(12, 0, 12, 8)
+        meter_row.setContentsMargins(14, 0, 14, 8)
         meter_row.addWidget(self.meter)
         side.addLayout(meter_row)
         filter_row = QHBoxLayout()
-        filter_row.setContentsMargins(10, 0, 10, 8)
-        self.file_filter = SearchField("filter", f"Filter files  {keys['goto_file']}")
+        filter_row.setContentsMargins(14, 0, 14, 8)
+        self.file_filter = SearchField("filter", f"Filter files ({keys['goto_file']})")
         self.file_filter.textChanged.connect(self._filter_files)
         self.file_filter.returnPressed.connect(self._filter_accept)
         filter_row.addWidget(self.file_filter)
@@ -401,13 +410,14 @@ class ReviewTab(QWidget):
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(0)
         bar = QWidget(main)
+        bar.setObjectName("fileBar")
         bar_row = QHBoxLayout(bar)
-        bar_row.setContentsMargins(14, 8, 10, 6)
-        bar_row.setSpacing(8)
+        bar_row.setContentsMargins(14, 9, 14, 7)
+        bar_row.setSpacing(6)
         self.kind_badge = QLabel("")
         self.kind_badge.setObjectName("kindBadge")
         self.kind_badge.hide()
-        bar_row.addWidget(self.kind_badge)
+        bar_row.addWidget(self.kind_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         self.file_dir = QLabel("")
         self.file_dir.setObjectName("fileDir")
         self.file_dir.setTextFormat(Qt.TextFormat.PlainText)
@@ -419,7 +429,7 @@ class ReviewTab(QWidget):
         bar_row.addStretch()
         self.mark_button = self._tool(
             "check-circle",
-            f"Mark this file reviewed · {keys['mark']}",
+            f"Mark file reviewed ({keys['mark']})",
             self._toggle_mark,
             "dim",
             "Reviewed",
@@ -428,27 +438,43 @@ class ReviewTab(QWidget):
         self.mark_button.setCheckable(True)
         self.edit_result_button = self._tool(
             "edit",
-            f"Edit the result of this file and save it into the patch · {keys['edit_result']}",
+            f"Edit the result ({keys['edit_result']})",
             self.edit_result,
-            "signal",
+            "dim",
             "Edit",
             "",
         )
         self.editor_button = self._tool(
-            "code", f"Open in editor · {keys['editor']}", self._open_in_editor
+            "code",
+            f"Open in editor ({keys['editor']})",
+            self._open_in_editor,
+            "dim",
+            "Open in editor",
+            "",
         )
         self.reveal_button = self._tool(
-            "folder-search", f"Show in Explorer · {keys['reveal']}", self._reveal_file
+            "folder-search",
+            f"Show in Explorer ({keys['reveal']})",
+            self._reveal_file,
+            "dim",
+            "Show in Explorer",
+            "",
         )
-        self.copy_path_button = self._tool("copy", "Copy the file path", self._copy_path)
-        for button in (
+        self.copy_path_button = self._tool(
+            "copy", "Copy the file path", self._copy_path, "dim", "Copy path", ""
+        )
+        self.file_buttons = (
             self.edit_result_button,
             self.mark_button,
             self.editor_button,
             self.reveal_button,
             self.copy_path_button,
-        ):
+        )
+        for button in self.file_buttons:
             bar_row.addWidget(button)
+        # its own width never decides about the window, so changing the labels cannot resize it
+        bar.setMinimumWidth(1)
+        self.file_bar = bar
         content.addWidget(bar)
 
         self.tabs = QTabWidget(main)
@@ -462,11 +488,11 @@ class ReviewTab(QWidget):
         toolbar_widget = QWidget(compare)
         toolbar_widget.setObjectName("compareBar")
         toolbar = QHBoxLayout(toolbar_widget)
-        toolbar.setContentsMargins(10, 6, 10, 6)
+        toolbar.setContentsMargins(14, 7, 14, 7)
         toolbar.setSpacing(6)
         self.prev_change = self._tool(
             "chevron-up",
-            f"Previous change · {keys['prev_change']}",
+            f"Previous change ({keys['prev_change']})",
             lambda: self._step_change(-1),
             "text",
             "Previous",
@@ -474,7 +500,7 @@ class ReviewTab(QWidget):
         )
         self.next_change = self._tool(
             "chevron-down",
-            f"Next change, continues in the next file and patch · {keys['next_change']}",
+            f"Next change ({keys['next_change']})",
             lambda: self._step_change(1),
             "signal",
             NEXT_LABELS[0],
@@ -505,7 +531,7 @@ class ReviewTab(QWidget):
         toolbar.addStretch()
         self.raw_button = self._tool(
             "markdown",
-            f"Show the raw Markdown text · {keys['raw_text']}",
+            f"Raw Markdown text ({keys['raw_text']})",
             None,
             "signal",
             "Raw text",
@@ -516,14 +542,19 @@ class ReviewTab(QWidget):
         self.raw_button.hide()
         toolbar.addWidget(self.raw_button)
         self.whitespace_button = self._tool(
-            "pilcrow", f"Show spaces and tabs · {keys['whitespace']}", None
+            "pilcrow",
+            f"Show spaces and tabs ({keys['whitespace']})",
+            None,
+            "dim",
+            "Whitespace",
+            "",
         )
         self.whitespace_button.setCheckable(True)
         self.whitespace_button.toggled.connect(self.host.set_whitespace)
         toolbar.addWidget(self.whitespace_button)
         self.encoding = QComboBox()
         self.encoding.addItems(["Auto", "utf-8", "cp1252", "cp949", "latin-1", "utf-16"])
-        self.encoding.setToolTip("Display encoding only. Patch and file bytes are preserved.")
+        self.encoding.setToolTip("Text encoding of the preview")
         self.encoding.currentTextChanged.connect(self._encoding_changed)
         toolbar.addWidget(self.encoding)
         comparison.addWidget(toolbar_widget)
@@ -538,10 +569,20 @@ class ReviewTab(QWidget):
         code_row.addWidget(self._build_palette())
         comparison.addLayout(code_row, 1)
 
+        self.notes_view = NotesView()
+        self.notes_view.copy_commit.connect(self._copy_commit)
+        self.tabs.addTab(self.notes_view, icons.icon("notes"), "Notes")
+
+        self.commit_panel = CommitPanel()
+        self.commit_panel.commit_requested.connect(self.commit)
+        self.commit_panel.copy_requested.connect(self._copy_commit)
+        self.commit_panel.editor.textChanged.connect(self._message_changed)
+        self.tabs.addTab(self.commit_panel, icons.icon("commit"), "Commit")
+
         source_page = QWidget()
         self.tabs.addTab(source_page, icons.icon("file-code"), "Patch")
         source_layout = QVBoxLayout(source_page)
-        source_layout.setContentsMargins(10, 8, 10, 0)
+        source_layout.setContentsMargins(14, 10, 14, 0)
         source_layout.setSpacing(6)
         source_toolbar = QHBoxLayout()
         source_toolbar.setSpacing(6)
@@ -553,7 +594,7 @@ class ReviewTab(QWidget):
             source_toolbar.addWidget(button)
         source_toolbar.addStretch()
         source_layout.addLayout(source_toolbar)
-        self.source_note = QLabel("The original file stays unchanged. Edits need a new check.")
+        self.source_note = QLabel()
         self.source_note.setObjectName("faint")
         self.source_note.setWordWrap(True)
         source_layout.addWidget(self.source_note)
@@ -565,23 +606,16 @@ class ReviewTab(QWidget):
         self.source_view.textChanged.connect(self._source_changed)
         source_layout.addWidget(self.source_view, 1)
 
-        self.notes_view = NotesView()
-        self.notes_view.copy_commit.connect(self._copy_commit)
-        self.tabs.addTab(self.notes_view, icons.icon("notes"), "Notes")
-
-        self.commit_panel = CommitPanel()
-        self.commit_panel.commit_requested.connect(self.commit)
-        self.commit_panel.copy_requested.connect(self._copy_commit)
-        self.commit_panel.editor.textChanged.connect(self._message_changed)
-        self.tabs.addTab(self.commit_panel, icons.icon("commit"), "Commit")
-
         self.diagnostics = QPlainTextEdit()
         self.diagnostics.setObjectName("log")
         self.diagnostics.setReadOnly(True)
         self.tabs.addTab(self.diagnostics, icons.icon("terminal"), "Log")
+        for i in range(self.tabs.count()):
+            self.tabs.setTabToolTip(i, f"{self.tabs.tabText(i)} (Ctrl+{i + 1})")
         self.tabs.currentChanged.connect(self._page_changed)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([300, 1140])
+        self.file_bar.installEventFilter(self)
         return self.splitter
 
     def _build_palette(self):
@@ -590,17 +624,17 @@ class ReviewTab(QWidget):
         add = self.palette_bar.add
         self.declaration_button = add(
             "declaration",
-            f"Show the declaration of a name · {keys['declaration']} or Ctrl+Click",
+            f"Show declaration ({keys['declaration']} or Ctrl+Click)",
             lambda: self.tools.ask("declaration"),
         )
         self.references_button = add(
             "references",
-            f"Find references in the repository · {keys['references']}",
+            f"Find references ({keys['references']})",
             lambda: self.tools.ask("references"),
         )
         self.palette_bar.add_gap()
         self.remark_button = add(
-            "comment-plus", f"Comment on this line · {keys['remark']}", self.tools.ask_remark
+            "comment-plus", f"Comment on this line ({keys['remark']})", self.tools.ask_remark
         )
         self.remarks_button = add(
             "comments", "Your comments", lambda: self.tools.show_remarks(self.remarks_button)
@@ -608,13 +642,13 @@ class ReviewTab(QWidget):
         self.palette_bar.add_gap()
         self.cleanup_button = add(
             "comment-off",
-            f"Remove code comments the patch adds · {keys['cleanup']}",
+            f"Remove new code comments ({keys['cleanup']})",
             self.remove_comments,
         )
         self.palette_bar.add_gap()
         self.agent_button = add(
             "agent",
-            f"Copy a problem with its code for Claude · {keys['agent']}",
+            f"Copy a problem for Claude ({keys['agent']})",
             self.copy_for_agent,
             "signal",
         )
@@ -628,16 +662,16 @@ class ReviewTab(QWidget):
         bar = QWidget(page)
         bar.setObjectName("editBar")
         row = QHBoxLayout(bar)
-        row.setContentsMargins(12, 6, 10, 6)
+        row.setContentsMargins(14, 6, 14, 6)
         row.setSpacing(8)
         self.edit_label = QLabel("")
         self.edit_label.setObjectName("dim")
         self.edit_label.setTextFormat(Qt.TextFormat.PlainText)
         row.addWidget(self.edit_label, 1)
         self.save_edit_button = self._button("Save to patch", self.save_edit, "save", "signal")
-        self.save_edit_button.setToolTip("Write this file's new result into the patch · Ctrl+S")
+        self.save_edit_button.setToolTip("Save to patch (Ctrl+S)")
         self.cancel_edit_button = self._button("Cancel", self.cancel_edit, "x")
-        self.cancel_edit_button.setToolTip("Leave without saving · Esc")
+        self.cancel_edit_button.setToolTip("Cancel (Esc)")
         row.addWidget(self.save_edit_button)
         row.addWidget(self.cancel_edit_button)
         layout.addWidget(bar)
@@ -671,38 +705,25 @@ class ReviewTab(QWidget):
         bottom = QHBoxLayout(dock)
         bottom.setContentsMargins(14, 10, 14, 10)
         bottom.setSpacing(8)
-        self.copy_commit_button = self._button(
-            "Copy commit message", self._copy_commit, "commit", "signal"
-        )
-        self.copy_commit_button.setToolTip(f"Copy the commit message · {keys['copy_commit']}")
-        self.backup_button = self._button("Recovery", self.host.open_backups, "lifebuoy")
-        self.backup_button.setToolTip("Open the recovery copies folder")
         self.undo_button = self._button("Undo apply", self.undo_apply, "undo", "warn")
-        self.undo_button.setToolTip(f"Put back the files from before the apply · {keys['undo']}")
+        self.undo_button.setToolTip(f"Undo apply ({keys['undo']})")
         self.copy_remarks_button = self._button(
             "Copy comments", self.tools.copy_remarks, "comments", "amber"
         )
-        self.copy_remarks_button.setToolTip(
-            f"Copy your comments as one message · {keys['copy_remarks']}"
-        )
-        for button in (
-            self.copy_commit_button,
-            self.backup_button,
-            self.undo_button,
-            self.copy_remarks_button,
-        ):
+        self.copy_remarks_button.setToolTip(f"Copy your comments ({keys['copy_remarks']})")
+        for button in (self.undo_button, self.copy_remarks_button):
             bottom.addWidget(button)
         bottom.addStretch()
         self.ack = QCheckBox("I have reviewed the changes")
         self.ack.setObjectName("ack")
-        self.ack.setToolTip("Confirms your review. Apply needs it · Alt+R")
+        self.ack.setToolTip("Confirm the review (Alt+R)")
         self.ack.stateChanged.connect(self._ack_changed)
         bottom.addWidget(self.ack)
         bottom.addSpacing(6)
         self.once_button = QPushButton(icons.icon("upload", "signal"), "")
         self.once_button.setObjectName("once")
         self.once_button.setIconSize(QSize(16, 16))
-        self.once_button.setToolTip(f"This time, apply, commit and push here · {keys['through']}")
+        self.once_button.setToolTip(f"Apply, commit and push now ({keys['through']})")
         self.once_button.clicked.connect(self.go_through)
         self.apply_button = QPushButton(icons.icon("bolt", "void"), " Apply patch")
         self.apply_button.setObjectName("primary")
@@ -739,13 +760,25 @@ class ReviewTab(QWidget):
             QWidget.setTabOrder(first, second)
         # these lose their text first when the window gets narrow
         self._shrinking = (
-            (self.backup_button, "Recovery"),
-            (self.copy_commit_button, "Copy commit message"),
             (self.undo_button, "Undo apply"),
             (self.copy_remarks_button, "Copy comments"),
             (self.finish_button, "Close"),
         )
         return dock
+
+    def _fit_file_bar(self):
+        """The buttons of the file lose their text when its path needs the room."""
+        shown = self.file_buttons[0].property("labelled")
+        layout = self.file_bar.layout()
+        layout.invalidate()
+        needed = layout.sizeHint().width()
+        if not shown:
+            needed += sum(
+                button.fontMetrics().horizontalAdvance(button.text()) + 11
+                for button in self.file_buttons
+            )
+        fits = self.width() >= COMPACT_WIDTH and needed <= self.file_bar.width()
+        set_labels(self.file_buttons, fits)
 
     def _fit_dock(self):
         """Keep every button of the bottom bar reachable, with icons only if it has to be."""
@@ -779,6 +812,17 @@ class ReviewTab(QWidget):
             self.status.note(text, tone)
         else:
             self.status.set(text, tone)
+            if tone == "error":
+                if text not in self.diagnostics.toPlainText():
+                    self.diagnostics.appendPlainText(text)
+                self.status.offer(
+                    "terminal",
+                    "Details",
+                    lambda: self.tabs.setCurrentIndex(TAB_LOG),
+                    "Open the log",
+                )
+        self._ready_shown = False
+        self._awaiting = ""
         self.changed.emit()
 
     def _spin(self, frame: int):
@@ -939,7 +983,7 @@ class ReviewTab(QWidget):
             return "edit", "warn", "editing a file"
         if self._draft_dirty:
             return "edit", "warn", "draft edited, check it again"
-        if self.busy():
+        if self.busy() or self._awaiting:
             return "scan", "signal", "working"
         if self._stage == "pushed":
             return "upload", "ok", "committed and pushed"
@@ -992,6 +1036,7 @@ class ReviewTab(QWidget):
             and not self._applied
         )
         self.ack.setEnabled(not locked and ready)
+        self.ack.setVisible(not self._applied)
         self._update_primary(locked, ready)
         self.edit_button.setEnabled(
             not locked
@@ -1016,10 +1061,8 @@ class ReviewTab(QWidget):
         self.cancel_edit_button.setEnabled(editing and not busy)
         for button in (self.editor_button, self.reveal_button, self.copy_path_button):
             button.setEnabled(file_ready and self.repos.currentIndex() >= 0)
-        has_message = self.has_message()
-        self.copy_commit_button.setEnabled(has_message)
-        self.copy_commit_button.setVisible(has_message)
-        self.commit_panel.button.setEnabled(self.can_commit() and not locked)
+        self.commit_panel.button.setVisible(self.can_commit() and self.commits_elsewhere())
+        self.commit_panel.button.setEnabled(not locked)
         self.commit_panel.editor.setReadOnly(self._stage != "review" and self._stage != "applied")
         self.source_view.setReadOnly(
             busy or not self._draft_editable or not self._source_editing or self._applied
@@ -1060,23 +1103,19 @@ class ReviewTab(QWidget):
             icon = "bolt"
             text = primary_text(commit_next and self.has_message(), push_next)
             enabled = ready and self.ack.isChecked()
-            tip = "Apply to the working files · Ctrl+Enter"
+            tip = "Apply (Ctrl+Enter)"
         elif stage == "applied" and elsewhere:
             icon, text, done, enabled = "check", "Applied", True, False
-            tip = "Commit and push in your Git program. Patch2Repo notices it."
+            tip = "Commit and push in your Git program"
         elif stage == "applied":
             icon, text = "commit", "Commit and push" if push_next else "Commit"
             enabled = bool(self.review) and not (self._plan and self._plan.problem)
-            tip = (
-                self._plan.problem
-                if self._plan and self._plan.problem
-                else "Commit the patch's files with the message from the Commit tab · Ctrl+Enter"
-            )
+            tip = self._plan.problem if self._plan and self._plan.problem else "Commit (Ctrl+Enter)"
         elif stage == "committed" and self.can_push():
             icon, text, enabled = "upload", "Push", True
             count = f"{self._ahead} commits on " if self._ahead > 1 else ""
             place = self._plan.upstream if self._plan and self._plan.upstream else "its upstream"
-            tip = f"Push {count}{self._commit.branch} to {place} · Ctrl+Enter"
+            tip = f"Push {count}{self._commit.branch} to {place} (Ctrl+Enter)"
         else:
             icon, done, enabled = "check", True, False
             text = (
@@ -1085,7 +1124,7 @@ class ReviewTab(QWidget):
             tip = ""
         if self._doing:
             text, enabled, done = f"{WORKING[self._doing]}…", False, False
-            tip = "Please wait until this is done"
+            tip = ""
             icon = "working"
         enabled = enabled and not locked
         self.apply_button.setEnabled(enabled)
@@ -1127,7 +1166,7 @@ class ReviewTab(QWidget):
             self.finish_button.style().polish(self.finish_button)
         last = self.host.tab_count() <= 1
         self.finish_button.setToolTip(
-            f"Close {'Patch2Repo' if last else 'this patch'} · {self.host.KEYS['finish']}"
+            f"Close {'Patch2Repo' if last else 'this patch'} ({self.host.KEYS['finish']})"
         )
 
     def _remarks_changed(self):
@@ -1168,7 +1207,7 @@ class ReviewTab(QWidget):
         request = (message, work, success, failure, kind, str(root) if root else "", vital, files)
         if not self.host.may_start(self, kind, request[5]):
             self._pending = request
-            self._status(f"Waiting for another patch to finish. Then: {message}", "busy")
+            self._status("Waiting for another patch…", "busy")
             self._controls()
             return True
         self._start(request)
@@ -1216,8 +1255,8 @@ class ReviewTab(QWidget):
             else:
                 success(job.value)
             job.deleteLater()
-            if not self.busy() and self.status.working:
-                self._status("Done.")
+            if not self.busy() and self.status.working and not self._awaiting:
+                self._status("Ready")
             self._controls()
             self._catch_up()
             self.host.job_finished(self)
@@ -1292,9 +1331,9 @@ class ReviewTab(QWidget):
     def invalidate_for_settings(self):
         if self._applied:
             return
-        self._invalidate_review("Settings changed. Run Check again before applying.")
-        self._show_file_header(None, "Run Check again to rebuild the preview")
-        self._status("Settings saved. Run Check again before applying.")
+        self._invalidate_review("Check required")
+        self._show_file_header(None, "No preview")
+        self._status("Settings saved, check required")
 
     def refresh_repos(self, selected=None):
         if self.busy():
@@ -1336,7 +1375,7 @@ class ReviewTab(QWidget):
             self.repos.setCurrentIndex(index)
         self.scan_strip.set_selected(self.repos.currentData() or "")
         if self.review and not self._review_target_matches() and not self._applied:
-            self._invalidate_review("Repository changed. Run Check again before applying.")
+            self._invalidate_review("Repository changed, check required")
         self.commit_panel.set_target(self._target_name())
 
     def _target_name(self) -> str:
@@ -1390,7 +1429,7 @@ class ReviewTab(QWidget):
         if not repos:
             self._needs_target = True
             self._status(
-                "Add your repository once with Add. Later patches are matched against your saved repositories automatically.",
+                "No repository added",
                 "warn",
             )
             self.tabs.setCurrentIndex(TAB_SOURCE)
@@ -1401,8 +1440,7 @@ class ReviewTab(QWidget):
             self._candidates = candidates
             matches = [c for c in candidates if c.status == "ready"]
             self.diagnostics.appendPlainText(
-                "Repository scan (only the target repository is expected to fit):\n"
-                + "\n".join(f"  {c.status:<9} {c.root}" for c in candidates)
+                "Repository scan:\n" + "\n".join(f"  {c.status:<9} {c.root}" for c in candidates)
             )
             selected = matches[0].root if len(matches) == 1 else None
             # an unsuccessful path match is a hint, never a ready selection
@@ -1422,10 +1460,10 @@ class ReviewTab(QWidget):
             elif len(matches) > 1:
                 self._flag_repos(True)
                 self._status(
-                    f"{len(matches)} repositories match. Choose the intended repository to continue.",
+                    f"{len(matches)} repositories match, selection required",
                     "warn",
                 )
-                self.diff.clear("Several repositories fit this patch. Pick one above.")
+                self.diff.clear("Several repositories match")
             else:
                 applied = [c for c in candidates if c.status == "applied"]
                 if len(applied) == 1:
@@ -1434,21 +1472,18 @@ class ReviewTab(QWidget):
                     return
                 if applied:
                     self._status(
-                        f"This patch is already applied in {len(applied)} repositories. Pick one to commit it there.",
+                        f"Already applied in {len(applied)} repositories, selection required",
                         "warn",
                     )
                 else:
                     waiting = self.host.earlier_open_patch(self)
-                    self._status(
-                        (
-                            f"No saved repository fits yet. It probably needs {waiting} first "
-                            "and is checked again after each apply."
-                        )
+                    self._mismatch(
+                        f"No matching repository, waiting for {waiting}"
                         if waiting
-                        else "No saved repository fits this patch. Pick the right one or add it. The Log tab has details.",
-                        "warn",
+                        else "No matching repository",
+                        candidates[0].reason if candidates else "",
                     )
-                    self._offer_agent(candidates[0].reason if candidates else "")
+                    return
                 self.tabs.setCurrentIndex(TAB_LOG)
                 self._look_for_updates()
 
@@ -1458,7 +1493,7 @@ class ReviewTab(QWidget):
 
         noun = "repository" if len(repos) == 1 else "repositories"
         self._run(
-            f"Scanning {len(repos)} saved {noun}…",
+            f"Scanning {len(repos)} {noun}…",
             lambda: engine.detect(repos, patch),
             done,
             failed,
@@ -1472,7 +1507,7 @@ class ReviewTab(QWidget):
         if not folder:
             return
         if not self.engine:
-            self._status("Git was not found. Set its location in Settings first.", "warn")
+            self._status("Git not found", "warn")
             return
         engine = self.engine
 
@@ -1489,10 +1524,10 @@ class ReviewTab(QWidget):
             elif self.patch:
                 self.check()
             else:
-                self._status(f"Saved {repo.root}", "ok")
+                self._status(f"Repository added: {repo.root.name}", "ok")
 
         self._run(
-            "Checking repository…",
+            "Checking the repository…",
             lambda: engine.repo_state(Path(folder)),
             done,
             kind="read",
@@ -1505,7 +1540,7 @@ class ReviewTab(QWidget):
         self._flag_repos(False)
         if self.busy():
             return
-        self._invalidate_review("Repository changed. A new check and review are required.")
+        self._invalidate_review("Repository changed, check required")
         if self._draft_dirty:
             self._status(
                 "Repository selected. Check the edited draft, or discard edits and run Check again.",
@@ -1519,7 +1554,7 @@ class ReviewTab(QWidget):
             return
         path = self.repos.currentData()
         if not path:
-            self._status("Select the intended repository first.", "warn")
+            self._status("No repository selected", "warn")
             return
         self.review = None
         self._settled = False
@@ -1529,7 +1564,7 @@ class ReviewTab(QWidget):
         self._render_cache.clear()
         self.ack.setChecked(False)
         patch, engine, root = self.patch, self.engine, Path(path)
-        self.diff.clear("Building the preview for the selected repository…")
+        self.diff.clear("Building the preview…")
         self.diagnostics.setPlainText(
             f"Patch: {self.source.location}\nSHA-256: {patch.digest}\n"
             f"Selected repository: {root}\nBuilding patch preview…"
@@ -1548,14 +1583,11 @@ class ReviewTab(QWidget):
                 self.repos.setItemData(index, "failed", ROLE_STATUS)
                 self.repos.setItemData(index, str(error), Qt.ItemDataRole.ToolTipRole)
             self.repos.update()
-            self.diff.clear("Preview unavailable. See the Patch and Log tabs.")
-            self._status(str(error).splitlines()[0], "error")
-            self._offer_agent(str(error))
-            self.tabs.setCurrentIndex(TAB_LOG)
-            self._look_for_updates()
+            self.diff.clear("No preview")
+            self._mismatch(str(error).splitlines()[0], str(error), "error")
 
         self._run(
-            "Checking and building the before/after preview…",
+            "Building the preview…",
             lambda: engine.review(root, patch),
             done,
             failed,
@@ -1582,11 +1614,13 @@ class ReviewTab(QWidget):
             review, plan, commit, ahead, backup = result
             if commit and not (plan.upstream and ahead):
                 self._settled = True
-                self.diff.clear("This patch is already applied and committed.")
+                self.diff.clear("Already applied")
+                self._show_file_header(None, "Already applied")
                 self._status(
-                    f"Already applied, committed and pushed in {name}. Nothing left to do."
+                    f"Already applied and pushed to {plan.upstream}"
                     if plan.upstream
-                    else f"Already applied and committed in {name}. Nothing left to commit."
+                    else f"Already applied and committed to {plan.branch}",
+                    "ok",
                 )
                 self.tabs.setCurrentIndex(TAB_LOG)
                 return
@@ -1603,29 +1637,22 @@ class ReviewTab(QWidget):
             self.commit_panel.show_problem(
                 plan.problem or "\n".join(plan.warnings), "error" if plan.problem else "warn"
             )
-            step = "Commit and push" if self.host.option("push_after_commit") else "Commit"
-            finish = (
-                "Commit and push it in your Git program."
-                if self.commits_elsewhere()
-                else f"Click {step} to finish."
-            )
             self._status(
-                f"Already committed in {name}, but not pushed yet. {self._push_hint()}"
+                f"Already committed to {plan.branch}, {self._unpushed()}"
                 if commit
-                else f"Already applied in {name}, but not committed yet. {finish}"
+                else "Already applied, not committed"
             )
             self._controls()
 
         def failed(error):
             self._settled = True
-            self.diff.clear("This patch is already applied.")
-            self._status(
-                f"This patch looks already applied in {name}. {str(error).splitlines()[0]}", "warn"
-            )
+            self.diff.clear("Already applied")
+            self._show_file_header(None, "Already applied")
+            self._status("Already applied, commit state unknown", "warn")
             self.tabs.setCurrentIndex(TAB_LOG)
 
         self._run(
-            f"Already applied in {name}. Checking what is left to commit…",
+            f"Checking the commits in {name}…",
             work,
             done,
             failed,
@@ -1667,10 +1694,11 @@ class ReviewTab(QWidget):
         count = len(review.patch.files)
         files = "file" if count == 1 else "files"
         self._status(
-            f"Fits {name} on {review.repo.branch_label}. Click Next change (F8) to walk through {count} {files}."
-            + (" Git reported warnings, see Log." if review.diagnostics else ""),
+            f"Matches {name} on {review.repo.branch_label}, {count} {files} to review"
+            + (", Git warnings in the log" if review.diagnostics else ""),
             "warn" if review.diagnostics else "info",
         )
+        self._ready_shown = True
         self.tabs.setCurrentIndex(TAB_COMPARE)
         rows = self._visible_rows()
         item = self.files.topLevelItem(rows[0] if rows else 0)
@@ -1691,25 +1719,40 @@ class ReviewTab(QWidget):
         self._controls()
         if self.busy() or self._applied or self._settled or not state.behind:
             return
-        news = f"{state.branch} is {state.missing} behind {state.upstream}"
+        news = f"{state.missing} behind {state.upstream}"
         if self.review:
-            if self.status_label.text().startswith("Fits "):
-                offer = "Click Update, or decide" if state.status == "behind" else "Decide"
-                self._status(f"Fits {state.name}, but {news}. {offer} when you apply.")
-        elif state.status == "behind":
-            self._status(
-                f"This patch does not fit {state.name} yet, but {news}. "
-                "Click Update, then it is checked again.",
-                "warn",
-            )
-            self._offer_agent(self._misfit)
+            if self._ready_shown:
+                self._status(f"Matches {state.name}, {news}")
+                self._ready_shown = True
         else:
-            self._status(
-                f"This patch does not fit {state.name} yet, and {news}. "
-                "Pull in your Git program, then click Check.",
-                "warn",
-            )
+            self.diff.clear("No preview")
+            self._status(f"Does not match {state.name}, {news}", "warn")
             self._offer_agent(self._misfit)
+            self.tabs.setCurrentIndex(TAB_LOG)
+
+    def _mismatch(self, text: str, problem: str, tone: str = "warn"):
+        """The patch does not fit. New commits on the server are the usual reason, so the
+        result waits for the answer while the server is asked."""
+        self._look_for_updates()
+        if self.target() and self.host.update_running(self.target()):
+            self._misfit = problem or text
+            name = Path(self.target()).name
+            self._status(f"Checking {name} for updates…", "busy")
+            self.diff.clear(f"Checking {name} for updates…")
+            self._awaiting = text, tone
+            return
+        self._status(text, tone)
+        self._offer_agent(problem)
+        self.tabs.setCurrentIndex(TAB_LOG)
+
+    def update_check_ended(self):
+        """The server had nothing new, could not be asked, or is not asked any more."""
+        if self._awaiting and not self.busy() and not self.host.update_running(self.target()):
+            text, tone = self._awaiting
+            self.diff.clear("No preview")
+            self._status(text, tone)
+            self._offer_agent(self._misfit)
+            self.tabs.setCurrentIndex(TAB_LOG)
 
     def _show_update_button(self, locked: bool):
         root = self.target()
@@ -1771,7 +1814,7 @@ class ReviewTab(QWidget):
             self._doing = ""
             self.apply_button.setMinimumWidth(0)
             if self._applied:
-                self._status(f"Updated {state.branch} to {state.upstream}.", "ok")
+                self._status(f"Updated to {state.upstream}", "ok")
                 self.look_outside(force=True)
             elif self.review:
                 self.revalidate(cause="the update")
@@ -1852,7 +1895,7 @@ class ReviewTab(QWidget):
     def _decide_update(self, kind: str, state: UpdateState, outlook: str, choice: str, proceed):
         host = self.host
         asked = ("behind",) if kind == "commit" else ("behind", "diverged", "failed")
-        held = f"{state.branch} is {state.missing} behind {state.upstream}" if state.behind else ""
+        held = f"{state.missing} behind {state.upstream}" if state.behind else ""
         if state.status not in asked:
             return proceed(held)
         if not choice and host.update_waived(kind, state):
@@ -1867,7 +1910,7 @@ class ReviewTab(QWidget):
             )
             return True
         if choice == "cancel":
-            self._status("Nothing was applied." if kind == "apply" else "Nothing was committed.")
+            self._status("Apply cancelled" if kind == "apply" else "Commit cancelled")
             self._chain_end(False)
             return False
         if choice == "retry":
@@ -1935,14 +1978,9 @@ class ReviewTab(QWidget):
                     self._render_generation += 1
                     self._file_changed(item)
                 if failure:
-                    self._status(
-                        f"Nothing was applied: {failure.rstrip('.')}. You can try again.", "warn"
-                    )
+                    self._status(f"Not applied: {failure}", "warn")
                     return
-                self._status(
-                    note or f"Still fits {root.name} after {cause}. Your review marks are kept.",
-                    "ok",
-                )
+                self._status(note or f"Still matches after {cause}, review kept", "ok")
                 return
             started = bool(self._reviewed)
             self._render_generation += 1
@@ -1951,25 +1989,20 @@ class ReviewTab(QWidget):
             self.ack.setChecked(False)
             self._accept_review(fresh)
             if started:
-                self._status(
-                    f"Files in {root.name} changed since your review. "
-                    "The preview is up to date, review it again.",
-                    "warn",
-                )
+                self._status(f"Files changed in {root.name}, review reset", "warn")
 
         def failed(error):
             if isinstance(error, AlreadyApplied):
-                self._invalidate_review("This patch is already applied.")
+                self._invalidate_review("Already applied")
                 self.pick_up(root)
                 return
-            self._invalidate_review("This patch no longer fits. See Log.")
+            self._invalidate_review("No preview")
             self._show_file_header(None, "Preview could not be built")
             self._needs_target = True
-            self._status(misfit_text(error), "warn")
-            self._offer_agent(str(error))
+            self._mismatch(misfit_text(error), str(error))
 
         self._run(
-            f"Checking again after a change in {root.name}…",
+            f"Checking {root.name} again…",
             lambda: engine.review(root, review.patch),
             done,
             failed,
@@ -1996,7 +2029,7 @@ class ReviewTab(QWidget):
         self.patch_label.setText(patch.name)
         self.patch_label.setToolTip(f"{self.source.location}\nSHA-256 {patch.digest}")
         origin = self.source.archive.name if self.source.archive else ""
-        self.origin.setText(f"from {origin}" if origin else "")
+        self.origin.setText(origin)
         self.origin.setToolTip(self.source.location)
         binary_count = sum(f.binary for f in patch.files)
         files = "file" if len(patch.files) == 1 else "files"
@@ -2048,8 +2081,8 @@ class ReviewTab(QWidget):
         )
         for warning in self.notes.warnings if self.notes else ():
             self.diagnostics.appendPlainText(warning)
-        self.diff.clear("A repository check is required for the real before/after preview.")
-        self._show_file_header(None, "Select a repository to build the preview")
+        self.diff.clear("No preview")
+        self._show_file_header(None, "No preview")
         self._refresh_repos(self.repos.currentData(), self._candidates)
         self.tools.patch_loaded(patch, edited)
         if not scan:
@@ -2057,7 +2090,7 @@ class ReviewTab(QWidget):
         elif self.engine:
             self.detect()
         elif self.host.git_missing():
-            self._status("Patch loaded. Git was not found. Set its location in Settings.", "warn")
+            self._status("Git not found", "warn")
             self.tabs.setCurrentIndex(TAB_SOURCE)
         else:
             self._status("Looking for Git…", "busy")
@@ -2112,14 +2145,15 @@ class ReviewTab(QWidget):
             )
             self.source_view.setReadOnly(True)
             self.source_note.setText(
-                "Preview truncated at 2 MiB. Save a copy to inspect every byte."
+                "Preview truncated at 2 MiB"
                 if limited
-                else "Control characters are shown as ⟦U+…⟧ labels. Read-only. Save copy keeps every byte."
+                else "Read-only: control characters are shown as ⟦U+…⟧"
                 if escaped
-                else "Draft edits use UTF-8 with LF line endings. Keep hunk counts valid. The original file stays unchanged."
+                else ""
                 if self._draft_editable
-                else "Read-only: editing needs a UTF-8 patch with LF line endings, up to 512 KiB. Apply still uses the original bytes."
+                else "Read-only: only UTF-8 patches with LF line endings up to 512 KiB can be edited"
             )
+            self.source_note.setVisible(bool(self.source_note.text()))
         finally:
             self._source_loading = False
 
@@ -2164,13 +2198,7 @@ class ReviewTab(QWidget):
         if len(self._reviewed) == total and not self._all_reviewed_noted:
             self._all_reviewed_noted = True
             if total > 1 and self.status.tone in ("ok", "info"):
-                step = self.apply_button.text().strip()
-                self._status(
-                    f"All {total} files reviewed. Click {step}."
-                    if self.ack.isChecked()
-                    else f"All {total} files reviewed. Tick the box at the bottom right, then click {step}.",
-                    "info",
-                )
+                self._status(f"All {total} files reviewed")
         self.update_next_label()
         self.changed.emit()
 
@@ -2203,6 +2231,7 @@ class ReviewTab(QWidget):
             self.kind_badge.hide()
             self.file_dir.setText(message)
             self.file_title.setText("")
+            self._fit_file_bar()
             return
         path = PurePosixPath(change.path)
         self.kind_badge.setText(change.kind.lower())
@@ -2216,6 +2245,7 @@ class ReviewTab(QWidget):
         if change.kind in ("Renamed", "Copied") and change.old:
             title += f"   ← {change.old}"
         self.file_title.setText(title)
+        self._fit_file_bar()
 
     def _file_changed(self, current, previous=None):
         if not current or not self.patch:
@@ -2229,9 +2259,7 @@ class ReviewTab(QWidget):
             self.mark_button.setChecked(index in self._reviewed)
         self._controls()
         if not self.review:
-            self.diff.clear(
-                "Check a repository to see the real result. The full patch is in the Patch tab."
-            )
+            self.diff.clear("No preview")
             return
         encoding = self.encoding.currentText()
         key = (index, encoding)
@@ -2254,7 +2282,7 @@ class ReviewTab(QWidget):
                 if not self._applied:
                     self.review = None
                     self.ack.setChecked(False)
-                self.diff.clear("Comparison unavailable. See Log and run Check again.")
+                self.diff.clear("Comparison failed")
                 self._status(str(job.error).splitlines()[0], "error")
                 self._controls()
                 return
@@ -2422,7 +2450,7 @@ class ReviewTab(QWidget):
         wrapped = self._step_file(direction, "first" if direction > 0 else "last")
         if wrapped:
             self._status(
-                "Wrapped to the first file." if direction > 0 else "Wrapped to the last file."
+                "Continued at the first file" if direction > 0 else "Continued at the last file"
             )
 
     def _next_label(self) -> str:
@@ -2518,7 +2546,7 @@ class ReviewTab(QWidget):
         path, line = target
         if not path.is_file():
             self._status(
-                f"{path.name} does not exist yet. Apply the patch first, or open the Patch tab.",
+                f"File not created yet: {path.name}",
                 "warn",
             )
             return
@@ -2540,14 +2568,14 @@ class ReviewTab(QWidget):
             if editor is None:
                 self._status(missing_editor_message(preset), "warn")
                 return
-            place = f" at line {line}" if at_line and line > 1 else ""
-            self._status(f"Opened {path.name}{place} in {editor.label}.")
+            place = f", line {line}" if at_line and line > 1 else ""
+            self._status(f"Opened in {editor.label}: {path.name}{place}")
 
         self.tools.run(
             "editor",
             work,
             done,
-            lambda problem: self._status(f"The editor could not start: {problem}", "error"),
+            lambda problem: self._status(f"Editor failed to start: {problem}", "error"),
         )
 
     def _reveal_file(self):
@@ -2556,13 +2584,13 @@ class ReviewTab(QWidget):
             try:
                 reveal(target[0])
             except OSError as exc:
-                self._status(f"Explorer could not open: {exc}", "error")
+                self._status(f"Explorer failed to start: {exc}", "error")
 
     def _copy_path(self):
         if self.patch and self._current >= 0:
             path = self.patch.files[self._current].path
             QApplication.clipboard().setText(path)
-            self._status(f"Copied {path}")
+            self._status(f"Path copied: {path}")
 
     def _file_menu(self, point):
         item = self.files.itemAt(point)
@@ -2607,7 +2635,7 @@ class ReviewTab(QWidget):
             return
         self._draft_dirty = True
         self.ack.setChecked(False)
-        self._status("Patch draft changed. Check the edited draft before applying.", "warn")
+        self._status("Draft edited, check required", "warn")
         self._controls()
 
     def _use_draft(self):
@@ -2615,18 +2643,18 @@ class ReviewTab(QWidget):
             return
         raw = self.source_view.toPlainText().encode("utf-8")
         name = self.patch.name
-        self._run(
-            "Validating edited patch…", lambda: Patch.parse(raw, name), self._loaded, kind="local"
-        )
+        self._run("Checking the draft…", lambda: Patch.parse(raw, name), self._loaded, kind="local")
 
     def _discard_draft(self):
         if self.busy() or not self.patch:
             return
         self._draft_dirty = False
         self._load_source()
-        self._status("Draft edits discarded. The loaded patch is restored.")
-        if self.review is None:
-            self._status("Draft edits discarded. Run Check again for the selected repository.")
+        self._status(
+            "Draft edits discarded, check required"
+            if self.review is None
+            else "Draft edits discarded"
+        )
         self._controls()
 
     def can_close(self) -> bool:
@@ -2672,7 +2700,7 @@ class ReviewTab(QWidget):
                 from .util import atomic_write
 
                 atomic_write(Path(path), data)
-                self._status(f"Saved a copy as {Path(path).name}.", "ok")
+                self._status(f"Copy saved: {Path(path).name}", "ok")
             except OSError as exc:
                 QMessageBox.warning(self, "Copy could not be saved", str(exc))
 
@@ -2699,23 +2727,19 @@ class ReviewTab(QWidget):
             except PatchError as exc:
                 reason = str(exc)
         if reason:
-            self._status(
-                f"{PurePosixPath(change.path).name} cannot be edited here. {reason}", "warn"
-            )
+            self._status(f"{PurePosixPath(change.path).name} is not editable: {reason}", "warn")
             return
         line = self.diff.line_number(True)
         self.result_editor.load(text.text, change.path)
         if self.result_editor.toPlainText() != text.text:
             self._status(
-                "This file cannot be shown exactly in the editor, so it cannot be edited here.",
+                f"{PurePosixPath(change.path).name} is not editable: unusual characters",
                 "warn",
             )
             return
         self.result_editor.setReadOnly(False)
         self._editing = (index, text)
-        self.edit_label.setText(
-            f"Editing the result of {change.path}. Ctrl+S saves it into the patch, Esc cancels."
-        )
+        self.edit_label.setText(f"Editing {change.path}")
         self.tabs.setCurrentIndex(TAB_COMPARE)
         self.result_editor.setLineWrapMode(
             QPlainTextEdit.LineWrapMode.WidgetWidth
@@ -2727,9 +2751,7 @@ class ReviewTab(QWidget):
         self.compare_stack.setCurrentIndex(1)
         self.result_editor.goto(max(0, line - 1))
         self.result_editor.setFocus()
-        self._status(
-            f"Editing {PurePosixPath(change.path).name}. Your change goes into the patch when you save."
-        )
+        self._status(f"Editing {PurePosixPath(change.path).name}")
         self._controls()
 
     def _show_edit_preview(self):
@@ -2782,7 +2804,7 @@ class ReviewTab(QWidget):
             return
         self._editing = None
         self.compare_stack.setCurrentIndex(0)
-        self._status("Edit discarded. The patch is unchanged.")
+        self._status("Edit discarded")
         self._controls()
         self._catch_up()
 
@@ -2800,15 +2822,15 @@ class ReviewTab(QWidget):
         if data == review.pair(index)[1].content:
             self._editing = None
             self.compare_stack.setCurrentIndex(0)
-            self._status("Nothing changed, so the patch stays as it was.")
+            self._status("No changes to save")
             self._controls()
             self._catch_up()
             return
         name = PurePosixPath(change.path).name
         self._store_contents(
             {index: data},
-            "Rebuilding the patch with your edit and checking it…",
-            lambda target: f"Saved your edit of {name} into {target}.",
+            "Saving the edit…",
+            lambda target: f"Edit of {name} saved to {target}",
             {change.path},
         )
 
@@ -2850,7 +2872,7 @@ class ReviewTab(QWidget):
             lambda: (patch, engine.review(root, patch)),
             contents,
             "Restoring the patch…",
-            lambda _: "The patch is as it was before.",
+            lambda _: "Patch restored",
             set(),
         )
 
@@ -2882,11 +2904,10 @@ class ReviewTab(QWidget):
                     self._set_reviewed(i, True)
             row = next((i for i, item in enumerate(rebuilt.files) if item.path == shown), 0)
             self._select_file(row)
-            where = target.name if target else "this window only. Save copy keeps it"
+            where = target.name if target else "this window only"
             self.diagnostics.appendPlainText(f"Saved a change of the patch into {target or where}")
             self._status(
-                words(where)
-                + ("" if self.ack.isChecked() else " Confirm the review again before applying."),
+                words(where) + ("" if self.ack.isChecked() else ", confirmation required"),
                 "ok",
             )
             if after:
@@ -2913,9 +2934,9 @@ class ReviewTab(QWidget):
 
         def found(items):
             if not items:
-                self._status("This patch adds no comments that can be removed.")
+                self._status("No removable comments")
                 return
-            self._status("Choose the comments to remove.")
+            self._status("Selecting comments")
             # the dialog must not hold up jobs of other tabs that wait for this one
             QTimer.singleShot(0, lambda: self._choose_comments(review, items))
 
@@ -2939,7 +2960,7 @@ class ReviewTab(QWidget):
         if accepted and chosen and self.review is review and not self.busy():
             self._strip_comments(items, chosen)
         else:
-            self._status("No comment was removed.")
+            self._status("No comments removed")
 
     def _strip_comments(self, items, chosen):
         review = self.review
@@ -2947,20 +2968,20 @@ class ReviewTab(QWidget):
         def cleaned(result):
             contents, kept = result
             if not contents:
-                self._status("These comments could not be removed without changing code.", "warn")
+                self._status("Comments not removable without code changes", "warn")
                 return
             count = sum(len(comments) for comments in chosen.values()) - kept
             noun = "comment" if count == 1 else "comments"
-            left = f" {kept} had to stay, because removing them would change code." if kept else ""
+            left = f", {kept} kept" if kept else ""
             self._store_contents(
                 contents,
-                "Rebuilding the patch without the comments…",
-                lambda target: f"Removed {count} {noun} from {target}.{left}",
-                undo="Put them back",
+                "Saving the patch…",
+                lambda target: f"Removed {count} {noun} from {target}{left}",
+                undo="Undo",
             )
 
         self._run(
-            "Removing the comments and comparing the code…",
+            "Removing comments…",
             lambda: cleanup.cleaned(review, chosen, items),
             cleaned,
             kind="read",
@@ -2977,8 +2998,7 @@ class ReviewTab(QWidget):
                 "agent",
                 "Copy for Claude",
                 self.copy_for_agent,
-                "Copy the error and the code it concerns as one message · "
-                + self.host.KEYS["agent"],
+                f"Copy the error with its code ({self.host.KEYS['agent']})",
             )
 
     def copy_for_agent(self):
@@ -2986,12 +3006,12 @@ class ReviewTab(QWidget):
         if self.busy() or not self.patch or not self.engine or self._editing is not None:
             return
         if not self.target():
-            self._status("Pick the repository this patch is for first.", "warn")
+            self._status("No repository selected", "warn")
             return
         root, engine, patch, subject = Path(self.target()), self.engine, self.patch, self.subject()
         if not self.review and not self._applied:
             if not self._misfit:
-                self._status("Click Check first.", "warn")
+                self._status("Check required", "warn")
                 return
             problem = self._misfit
             self._collect(
@@ -3012,14 +3032,14 @@ class ReviewTab(QWidget):
         def done(result):
             message, places = result
             QApplication.clipboard().setText(message)
-            code = f" with the code at {places} places" if places > 1 else ""
-            code = " with the code at 1 place" if places == 1 else code
-            self._status(f"Copied a message{code}. Paste it into your chat.", "ok")
+            code = f", {places} code excerpts" if places > 1 else ""
+            code = ", 1 code excerpt" if places == 1 else code
+            self._status(f"Message copied{code}", "ok")
             if misfit:
                 self._misfit = misfit
 
         self._run(
-            "Collecting the error and the code for the message…",
+            "Collecting the code…",
             work,
             done,
             kind="read",
@@ -3035,7 +3055,7 @@ class ReviewTab(QWidget):
         text = self.commit_panel.message().strip()
         if text:
             QApplication.clipboard().setText(text)
-            self._status(f"Commit message copied: {text.splitlines()[0]}", "ok")
+            self._status("Commit message copied", "ok")
             return True
         return False
 
@@ -3057,7 +3077,7 @@ class ReviewTab(QWidget):
         if self._stage != "committed" and not self.has_message():
             self.tabs.setCurrentIndex(TAB_COMMIT)
             self.commit_panel.editor.setFocus()
-            self._status("Write a commit message first, then click again.", "warn")
+            self._status("Commit message missing", "warn")
             return False
         self._through = True
         if self._stage == "review":
@@ -3091,8 +3111,8 @@ class ReviewTab(QWidget):
             self.diagnostics.appendPlainText(f"\nUndone from {backup}")
             self.repository_written.emit(str(root))
             count = len(saved.paths)
-            files = "1 file is" if count == 1 else f"{count} files are"
-            self.revalidate(note=f"Undone. {files} back to what they were before the patch.")
+            files = "1 file" if count == 1 else f"{count} files"
+            self.revalidate(note=f"Apply undone, {files} restored")
 
         def failed(error):
             self._status(str(error).splitlines()[0], "warn")
@@ -3122,8 +3142,8 @@ class ReviewTab(QWidget):
         if self._applied:
             return False
         if not self._review_target_matches():
-            self._invalidate_review("The selected repository differs from this review.")
-            self._status("Repository changed. Run Check again before applying.", "warn")
+            self._invalidate_review("Repository changed, check required")
+            self._status("Repository changed, check required", "warn")
             return False
         self.needs_new_review = False
         return self._with_update_check("apply", lambda held: self._apply_reviewed(chain, held))
@@ -3175,33 +3195,24 @@ class ReviewTab(QWidget):
             )
             if not applied.verified:
                 self._status(
-                    "Git reported success, but the result differs from the preview. Check the Log and the recovery copy.",
+                    "Applied, result differs from the preview",
                     "warn",
                 )
                 self._chain_end(False)
                 return
             count = len(review.patch.files)
             files = "file" if count == 1 else "files"
-            message = f"Applied and verified: {count} {files} in {review.repo.root.name}."
+            message = f"Applied {count} {files} to {review.repo.root.name}"
+            copied = ""
             text = self.commit_panel.message().strip()
             if text and self.store.get("copy_commit_on_apply", True) is True:
                 QApplication.clipboard().setText(text)
-                message += " Commit message copied."
+                copied = ", commit message copied"
             if self._chain:
                 self._status(message, "ok")
                 self.commit(chained=True)
                 return
-            step = "Commit and push" if self.host.option("push_after_commit") else "Commit"
-            if self.commits_elsewhere():
-                message += " Commit and push it in your Git program."
-                if self.host.option("close_after_apply"):
-                    message += " This tab closes afterwards."
-            elif self._held:
-                message += f" Not committed, because {self._held}."
-            else:
-                message += (
-                    f" Not committed yet: click {step} or use your Git client, then push here."
-                )
+            message += ", not committed" + (f" ({self._held})" if self._held else "") + copied
             self._status(self._with_todo(message), "ok")
             self._chain_end(True)
 
@@ -3232,13 +3243,8 @@ class ReviewTab(QWidget):
         """Remind about required to-do items from the report, such as a database script."""
         if not self.notes or not self.notes.required:
             return message
-        first = next(item.text for item in self.notes.todo if item.level == "required")
-        first = first.replace("`", "")
-        more = self.notes.required - 1
-        end = "" if message.rstrip().endswith((".", "!", "?")) else "."
-        return f"{message.rstrip()}{end} To do: {first}" + (
-            f" (+{more} more in Notes)" if more else ""
-        )
+        count = self.notes.required
+        return f"{message}, {count} open {'task' if count == 1 else 'tasks'} in Notes"
 
     def commit(self, chained: bool = False, held: str | None = None):
         if not chained:
@@ -3252,7 +3258,7 @@ class ReviewTab(QWidget):
         except CommitError as exc:
             self.tabs.setCurrentIndex(TAB_COMMIT)
             self.commit_panel.editor.setFocus()
-            self._status(f"{exc} The patch is applied. Committing is the next step.", "warn")
+            self._status(str(exc), "warn")
             self._chain_end(False)
             return False
         if not chained and held is None:
@@ -3274,19 +3280,16 @@ class ReviewTab(QWidget):
                 return
             if plan.empty:
                 self.commit_panel.show_problem(
-                    "Nothing to commit. These files already match the last commit, "
-                    "so they were probably committed somewhere else.",
+                    "Nothing to commit, the files match the last commit",
                     "warn",
                 )
-                self._status(
-                    "Nothing to commit. These files already match the last commit.", "warn"
-                )
+                self._status("Nothing to commit, the files match the last commit", "warn")
                 self._chain_end(False)
                 self.look_outside(force=True)
                 return
             self.commit_panel.show_problem("\n".join(plan.warnings), "warn")
             if plan.warnings and not self._confirm_commit(plan):
-                self._status("Commit cancelled. The patch stays applied.", "info")
+                self._status("Commit cancelled", "info")
                 self._chain_end(False)
                 return
 
@@ -3299,7 +3302,7 @@ class ReviewTab(QWidget):
                     return result, (plan.upstream, 1)
 
             self._run(
-                f"Committing {len(plan.paths)} files to {plan.branch}…",
+                f"Committing to {plan.branch}…",
                 work,
                 committed,
                 failed,
@@ -3315,7 +3318,7 @@ class ReviewTab(QWidget):
             self._stage = "committed"
             self._wrote = str(root)
             self.diagnostics.appendPlainText(f"\n{result.output}")
-            note = "" if result.clean else " A commit hook changed some files afterwards, see Log."
+            note = "" if result.clean else ", files changed by a commit hook"
             self.commit_panel.show_result(f"Committed {result.short} on {result.branch}.")
             self.commit_panel.show_problem("")
             self.host.update_history(self._history_id, commit_id=result.oid, subject=result.subject)
@@ -3323,16 +3326,12 @@ class ReviewTab(QWidget):
             if self._through and not self._held:
                 chained_push = bool(upstream)
                 if not upstream:
-                    note += " The branch is not on a server yet, so it was not pushed."
-            subject = result.subject.rstrip(".") + "." if note else result.subject
-            message = f"Committed {result.short} on {result.branch}: {subject}{note}"
+                    note += ", no upstream branch"
+            message = f"Committed {result.short} to {result.branch}{note}"
             if self._held:
-                message = (
-                    f"{message.rstrip('.')}. Not pushed, because {self._held}. "
-                    "Pull in your Git program first."
-                )
+                message += f", not pushed ({self._held})"
             elif not chained_push and self._has_unpushed():
-                message = f"{message.rstrip('.')}. {self._push_hint()}"
+                message += f", {self._unpushed()}"
             self._status(self._with_todo(message), "ok" if result.clean else "warn")
             if chained_push:
                 self.push(chained=True)
@@ -3351,7 +3350,7 @@ class ReviewTab(QWidget):
             planned(self._plan)
             return True
         return self._run(
-            "Checking what will be committed…",
+            "Preparing the commit…",
             lambda: engine.commit_plan(review),
             planned,
             failed,
@@ -3359,12 +3358,8 @@ class ReviewTab(QWidget):
             root=root,
         )
 
-    def _push_hint(self) -> str:
-        if self.commits_elsewhere():
-            return "Push it in your Git program or click Push."
-        if self._ahead > 1:
-            return f"Click Push to upload {self._ahead} commits."
-        return "Click Push to upload it."
+    def _unpushed(self) -> str:
+        return f"{self._ahead} commits not pushed" if self._ahead > 1 else "not pushed"
 
     def _mark_history(self) -> tuple | None:
         if not self.review:
@@ -3421,27 +3416,27 @@ class ReviewTab(QWidget):
         if progress.commit:
             self._commit, self._stage = progress.commit, "committed"
             self.commit_panel.show_problem("")
-        elif progress.left and self._stage == "applied":
-            files = "1 file is" if progress.left == 1 else f"{progress.left} files are"
-            self._status(f"Partly committed. {files} still uncommitted. Click Commit for the rest.")
             self.host.update_history(
                 self._history_id,
                 commit_id=progress.commit.oid,
                 subject=progress.commit.subject,
             )
+        elif progress.left and self._stage == "applied":
+            files = "1 file" if progress.left == 1 else f"{progress.left} files"
+            self._status(f"Partly committed, {files} left")
         if self._stage == "committed" and progress.upstream and not progress.ahead:
             self._stage, self._push_failed = "pushed", False
             self.host.update_history(self._history_id, pushed=1)
         if (self._stage, self._ahead) != before and self._stage != "applied":
             commit = self._commit
             self.commit_panel.show_result(f"Committed {commit.short} on {commit.branch}.")
-            message = f"Committed {commit.short} on {commit.branch}: {commit.subject.rstrip('.')}."
+            message = f"Committed {commit.short} to {commit.branch}"
             if self._stage == "pushed":
-                message += f" It is pushed to {progress.upstream}."
+                message = f"Pushed {commit.short} to {progress.upstream}"
             elif self._has_unpushed():
-                message += f" {self._push_hint()}"
+                message += f", {self._unpushed()}"
             else:
-                message += " Publish the branch once from your Git client to push it."
+                message += ", no upstream branch"
             self._status(self._with_todo(message), "ok")
         self._controls()
         self.host.progress_seen(self)
@@ -3475,9 +3470,7 @@ class ReviewTab(QWidget):
             self.commit_panel.show_result(
                 f"Committed {self._commit.short} on {result.branch} and pushed to {result.upstream}."
             )
-            message = f"Pushed {result.branch} to {result.upstream}."
-            if self.host.tab_count() == 1 and not (self.notes and self.notes.required):
-                message += " Everything is done, you can close the window."
+            message = f"Pushed {self._commit.short} to {result.upstream}"
             self._status(self._with_todo(message), "ok")
             self._chain_end(True)
 
@@ -3485,9 +3478,7 @@ class ReviewTab(QWidget):
             self._fail()
             self._push_failed = True
             self.commit_panel.show_problem(str(error), "error")
-            first = str(error).splitlines()[0]
-            again = "" if "Pull in your Git program" in first else " Click Push to try again."
-            self._status(first + again, "error")
+            self._status(str(error).splitlines()[0], "error")
             self._chain_end(False)
 
         return self._run(
@@ -3518,15 +3509,17 @@ class ReviewTab(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.raw_button.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-            if self.width() >= COMPACT_WIDTH
-            else Qt.ToolButtonStyle.ToolButtonIconOnly
-        )
+        wide = self.width() >= COMPACT_WIDTH
+        set_labels(self.repo_buttons, wide)
+        set_labels((self.raw_button, self.whitespace_button), wide)
+        self._fit_file_bar()
         self._update_steps()
         self._fit_dock()
 
     def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize and watched.objectName() == "fileBar":
+            self._fit_file_bar()
+            return False
         if watched is self.files.viewport() and event.type() == QEvent.Type.MouseButtonPress:
             item = self.files.itemAt(event.position().toPoint())
             if item is not None and self.review:

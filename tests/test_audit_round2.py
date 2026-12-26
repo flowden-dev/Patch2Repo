@@ -362,6 +362,6 @@ def test_check_keeps_history_failure_visible_after_render(
     tab.check()
     ready(qtbot, window)
     qtbot.waitUntil(window.idle, timeout=10000)
-    assert "could not be saved" in tab.status_label.text()
+    assert "not saved" in tab.status_label.text()
     assert "history write failed" in tab.diagnostics.toPlainText()
     assert tab.review.repo.root == repo

@@ -136,6 +136,15 @@ class HistoryDialog(QDialog):
         self.parts.setStretchFactor(1, 2)
         layout.addWidget(self.parts, 1)
         foot = QHBoxLayout()
+        foot.setSpacing(12)
+        foot.addWidget(
+            self._button(
+                "lifebuoy",
+                "Recovery folder",
+                "Open the folder with all recovery copies",
+                window.open_backups,
+            )
+        )
         self.note = QLabel()
         self.note.setObjectName("dim")
         self.note.setTextFormat(Qt.TextFormat.PlainText)
@@ -275,7 +284,7 @@ class HistoryDialog(QDialog):
 
         def done(found, error):
             if error is not None:
-                self.note.setText("The history could not be read.")
+                self.note.setText("History not readable")
                 return
             self.entries, complete = found
             self._near = {entry.id for entry in self.entries[:SEARCHED]}

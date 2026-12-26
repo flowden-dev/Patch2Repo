@@ -79,7 +79,7 @@ def test_local_edits_and_later_edits_are_reported(engine, repo):
     (repo / "notes.txt").write_text("edited after apply\n")
     later = engine.commit_plan(review)
     assert later.edited == ("notes.txt",)
-    with pytest.raises(CommitError, match="changed while the commit"):
+    with pytest.raises(CommitError, match="changed during the commit"):
         engine.commit(review, "Edit notes", plan)
     assert log(repo, "--format=%s") == "notes\n"
 
@@ -146,7 +146,7 @@ def test_rejecting_hook_leaves_no_staged_new_files(engine, repo):
 
 @pytest.mark.parametrize("text", ["", "   \n\n  ", "\n"])
 def test_empty_messages_are_refused(text):
-    with pytest.raises(CommitError, match="commit message"):
+    with pytest.raises(CommitError, match="Commit message missing"):
         commit_message(text)
 
 
@@ -195,7 +195,7 @@ def test_push_without_upstream_or_behind_remote_explains_the_next_step(
     with pytest.raises(CommitError, match="Pull in your Git program"):
         engine.push(repo)
     run(repo, "checkout", "-q", "-b", "topic")
-    with pytest.raises(CommitError, match="no upstream"):
+    with pytest.raises(CommitError, match="No upstream branch"):
         engine.push(repo)
 
 

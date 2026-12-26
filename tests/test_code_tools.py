@@ -372,7 +372,7 @@ def test_files_without_names_say_so(qtbot, window):
     tab = show(qtbot, window, "notes.txt")
     assert not tab.diff.right.has_names
     tab.tools.ask("declaration")
-    assert "only be looked up in code files" in tab.status_label.text()
+    assert "works in code files only" in tab.status_label.text()
 
 
 def test_applying_closes_the_popup_first(qtbot, window, repo):
@@ -517,7 +517,7 @@ def test_new_comments_leave_the_whole_patch_and_come_back(
     assert [(r.line, r.text) for r in tab.tools.remarks] == [(5, "why?")]
     assert tab.status.action.isVisible()
     qtbot.mouseClick(tab.status.action, LEFT)
-    qtbot.waitUntil(lambda: "as it was before" in tab.status_label.text(), timeout=10000)
+    qtbot.waitUntil(lambda: "Patch restored" in tab.status_label.text(), timeout=10000)
     wait_idle(qtbot, window)
     assert (tmp_path / "sample.patch").read_bytes() == before
     assert [r.line for r in tab.tools.remarks] == [6]
@@ -531,7 +531,7 @@ def test_no_new_comments_is_said_plainly(qtbot, window, monkeypatch):
     qtbot.waitUntil(lambda: "Removed 2" in tab.status_label.text(), timeout=10000)
     wait_idle(qtbot, window)
     tab.remove_comments()
-    qtbot.waitUntil(lambda: "adds no comments" in tab.status_label.text(), timeout=10000)
+    qtbot.waitUntil(lambda: "No removable comments" in tab.status_label.text(), timeout=10000)
 
 
 def test_cleanup_inside_a_zip_only_changes_this_patch(qtbot, tmp_path, repo, hub, monkeypatch):
@@ -571,7 +571,7 @@ def test_patch_that_does_not_fit_offers_the_message(qtbot, tmp_path, repo, patch
     assert tab.status.action.isVisible()
     assert tab.status.action.text().strip() == "Copy for Claude"
     qtbot.mouseClick(tab.status.action, LEFT)
-    qtbot.waitUntil(lambda: "Copied a message" in tab.status_label.text(), timeout=10000)
+    qtbot.waitUntil(lambda: "Message copied" in tab.status_label.text(), timeout=10000)
     text = QApplication.clipboard().text()
     assert "does not fit my repository" in text
     assert "return 7;" in text
@@ -593,7 +593,7 @@ def test_build_error_from_the_clipboard_is_filled_in(qtbot, window, repo, monkey
 
     monkeypatch.setattr(ProblemDialog, "exec", accept)
     tab.copy_for_agent()
-    qtbot.waitUntil(lambda: "with the code at 1 place" in tab.status_label.text(), timeout=10000)
+    qtbot.waitUntil(lambda: "1 code excerpt" in tab.status_label.text(), timeout=10000)
     assert "C2065" in filled[0]
     text = QApplication.clipboard().text()
     assert "## `hub.cpp` (changed by the patch)" in text

@@ -32,7 +32,7 @@ For a folder, Patch2Repo looks for patches in the folder itself and up to two le
 
 ## Pick the repository
 
-Add each repository once with **Add**. Subfolders resolve to the repository root. When a patch opens, every saved repository is checked with Git, four at a time, and the row of squares next to the selector shows the result:
+The first row of a patch has the repository and its buttons. The row below shows the name of the patch, its size, its title and the ZIP it came from. Add each repository once with **Add**. Subfolders resolve to the repository root. When a patch opens, every saved repository is checked with Git, four at a time, and the row of squares next to the selector shows the result:
 
 | Square | Meaning |
 | --- | --- |
@@ -43,7 +43,7 @@ Add each repository once with **Add**. Subfolders resolve to the repository root
 
 A single fit is selected and checked automatically. When several repositories fit, the selector gets an amber border and you pick one. Hover a square for details, or click it to select that repository. **Scan** (<kbd>F6</kbd>) repeats the search and **Check** (<kbd>F5</kbd>) rebuilds the preview for the selected repository.
 
-If no repository fits and an earlier tab is not applied yet, the status says so. Numbered parts often build on each other: after each apply, patches that did not fit are scanned again, so `02-…` becomes ready once `01-…` is applied.
+If no repository fits and an earlier tab is not applied yet, the status bar names that patch. Numbered parts often build on each other: after each apply, patches that did not fit are scanned again, so `02-…` becomes ready once `01-…` is applied.
 
 ## Review
 
@@ -138,9 +138,9 @@ If the patch comes with a `__README.html` delivery report that names it, the **N
 
 code-patcher writes this report for you. If you want to create reports with your own tool, its [field list](https://github.com/flowden-dev/skills/blob/main/skills/code-patcher/SKILL.md#fields) describes the format.
 
-Required to-do items put a count on the tab. The first one is repeated in the status bar after Apply, the commit and the push. When nothing else is left to do, the **Notes** tab opens by itself with the list at the top.
+Required to-do items put a count on the tab. The status bar repeats how many are open after Apply, the commit and the push. When nothing else is left to do, the **Notes** tab opens by itself with the list at the top.
 
-**Copy commit message** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>) puts the message on the clipboard. After a verified apply it is copied automatically; you can turn that off in **Settings → Commit**.
+**Copy** beside the message, here and in the **Commit** tab, puts it on the clipboard. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> does the same from anywhere. After a verified apply it is copied automatically; you can turn that off in **Settings → Commit**.
 
 ## Edit the result
 
@@ -184,6 +184,7 @@ When a patch is open, the button next to the repository shows how your branch co
 
 | Button | Meaning | Click |
 | --- | --- | --- |
+| Checking… | The server is being asked. If the patch does not fit, the result waits for the answer | |
 | Up to date | You have every commit from the server | Checks again |
 | Update 3 | Three commits are missing. The tooltip lists them | Updates now |
 | Not in sync | Both sides have commits the other does not have | Shows the details |
@@ -219,13 +220,13 @@ Commits you make in Visual Studio or another Git program count too. Patch2Repo n
 
 ### Status bar
 
-The bar at the bottom of the window says what happened last: green for an action that worked, blue for a hint, amber for something to check, red for a failure. While work is running, it shows a spinner, a moving line and, after two seconds, the elapsed time. The main button names the running step, for example **Pushing…**.
+The bar at the bottom of the window shows the last result: green for an action that worked, blue for information, amber for something to check, red for a failure. Hover it for the full message, or click **Details** after an error to read it in the Log. While work is running, a circle turns at the right end, a line moves along the bar and, after two seconds, the elapsed time appears. Questions to the server run beside your review and turn the same circle. The main button names the running step, for example **Pushing…**.
 
 Once you click Apply, the right side of the bar lists **Apply**, **Commit** and **Push** with a check for every finished step. Push is left out when the branch has no upstream and **Push right after the commit** is off. The list is hidden in narrow windows.
 
 **Close** at the end of the bar above (<kbd>Ctrl</kbd>+<kbd>Q</kbd>) closes the patch, and the window when it was the last one. It turns green when the patch is done.
 
-You can close a tab or the window at any time while Patch2Repo only reads files or checks repositories. During an apply, a commit, a push or while an edit is saved into the patch, closing has to wait. After the last step, the bar tells you when you can close the window. Git's credential helper handles sign-in; Git Credential Manager may show its sign-in window the first time.
+You can close a tab or the window at any time while Patch2Repo only reads files or checks repositories. During an apply, a commit, a push or while an edit is saved into the patch, closing has to wait. Git's credential helper handles sign-in; Git Credential Manager may show its sign-in window the first time.
 
 The menu next to the main button has four switches, also in **Settings → Commit**. All are off at first:
 
@@ -262,7 +263,7 @@ With two or more tabs open, **Apply all**, **Commit all** and **Push all** appea
 
 ## Recovery copies
 
-Before every write the app saves a ZIP in `%LOCALAPPDATA%\Patch2Repo\backups`. **Recovery** in the bottom bar opens the folder.
+Before every write the app saves a ZIP in `%LOCALAPPDATA%\Patch2Repo\backups`. **Recovery folder** in **History** opens the folder.
 
 | Entry | Content |
 | --- | --- |
@@ -288,7 +289,7 @@ A `before_sha256` of `null` means the file did not exist; an `after_sha256` of `
 
 **Repositories** lists the saved repositories with two boxes each. **Check for updates** asks the server for new commits before a patch is applied. **Only apply** is for repositories you commit and push in another program. **Remove** takes the selected ones off the list, **Remove missing folders** those that were moved or deleted. The folders themselves are never changed.
 
-**System** controls the right-click menu in Explorer. Tick where **Open with Patch2Repo** should appear: patch files, ZIP archives, folders. **Install** adds the menu for your Windows account. After that, a changed tick takes effect when you save, **Repair** registers the ticked entries again and **Remove** takes them all out. **Open folder** opens the folder with the settings, the recovery copies and the log.
+**System** has the Windows context menu and the storage folder. Tick where **Open with Patch2Repo** should appear: patch files, ZIP archives, folders. **Install** adds the menu for your Windows account. After that, a changed tick takes effect when you save, **Repair** registers the ticked entries again and **Remove** takes them all out. **Open folder** opens the folder with the settings, the recovery copies and the log.
 
 ## Updating and removing
 
